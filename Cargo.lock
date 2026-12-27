@@ -493,14 +493,14 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stonenote-core"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "stonenote-ink",
 ]
 
 [[package]]
 name = "stonenote-ffi"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "stonenote-core",
  "stonenote-ink",
@@ -509,11 +509,11 @@ dependencies = [
 
 [[package]]
 name = "stonenote-ink"
-version = "0.0.3"
+version = "0.0.4"
 
 [[package]]
 name = "stonenote-platform-win"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "pollster",
  "stonenote-core",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "stonenote-render"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "pollster",

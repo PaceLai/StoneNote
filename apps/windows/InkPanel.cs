@@ -1,0 +1,98 @@
+using System;
+using Microsoft.UI.Xaml;
+using Windows.System;
+using static StoneNote.Native;
+
+namespace StoneNote;
+
+public sealed partial class MainWindow
+{
+    private bool editing;
+    private bool settingsChanged;
+    // Coalesce slider events. Each application is atomic at a frame boundary.
+    private readonly DispatcherTimer settingsTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
+
+    private void SetupInkPanel()
+    {
+        BrushChoice.SelectedIndex = PressureChoice.SelectedIndex = 0;
+        Shortcut(VirtualKey.F8, () => ToggleInkPanel(this, null!));
+        BrushChoice.SelectionChanged += (_, _) => SettingsChanged();
+        PressureChoice.SelectionChanged += (_, _) => SettingsChanged();
+        SmoothingEdges.Toggled += (_, _) => SettingsChanged();
+        LightWidth.ValueChanged += (_, _) => SettingsChanged(true);
+        HeavyWidth.ValueChanged += (_, _) => SettingsChanged();
+        FixedWidth.ValueChanged += (_, _) => SettingsChanged();
+        Exponent.ValueChanged += (_, _) => SettingsChanged();
+        settingsTimer.Tick += (_, _) =>
+        {
+            settingsTimer.Stop();
+            if (settingsChanged) Tick();
+        };
+        SettingsChanged();
+    }
+
+    private void SettingsChanged(bool lightMoved = false)
+    {
+        if (editing || closed) return;
+        editing = true;
+        if (LightWidth.Value > HeavyWidth.Value)
+        {
+            if (lightMoved) HeavyWidth.Value = LightWidth.Value;
+            else LightWidth.Value = HeavyWidth.Value;
+        }
+        bool pen = BrushChoice.SelectedIndex == 0;
+        PenControls.Visibility = pen ? Visibility.Visible : Visibility.Collapsed;
+        FixedControls.Visibility = pen ? Visibility.Collapsed : Visibility.Visible;
+        GammaControls.Visibility = PressureChoice.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        BrushName.Text = pen ? "压感测试笔" : "等宽笔";
+        LightText.Text = LightWidth.Value.ToString("0.0");
+        HeavyText.Text = HeavyWidth.Value.ToString("0.0");
+        FixedText.Text = FixedWidth.Value.ToString("0.0");
+        GammaText.Text = Exponent.Value.ToString("0.00");
+        editing = false;
+        settingsChanged = true;
+        if (!settingsTimer.IsEnabled) settingsTimer.Start();
+    }
+
+    private bool ApplyInkSettings()
+    {
+        var snapshot = new InkSettings
+        {
+            Brush = BrushChoice.SelectedIndex,
+            Pressure = PressureChoice.SelectedIndex,
+            Geometry = 0,
+            Antialias = SmoothingEdges.IsOn ? 1 : 0,
+            Minimum = LightWidth.Value,
+            Maximum = HeavyWidth.Value,
+            Fixed = FixedWidth.Value,
+            Gamma = Exponent.Value,
+        };
+        if (sn_configure(session, in snapshot, text) < 0)
+        {
+            Fail(Message());
+            return false;
+        }
+        settingsChanged = false;
+        return true;
+    }
+
+    private void ResetInkSettings(object sender, RoutedEventArgs args)
+    {
+        editing = true;
+        BrushChoice.SelectedIndex = PressureChoice.SelectedIndex = 0;
+        LightWidth.Value = 0.6;
+        HeavyWidth.Value = 12.6;
+        FixedWidth.Value = 2;
+        Exponent.Value = 1.6;
+        SmoothingEdges.IsOn = true;
+        editing = false;
+        SettingsChanged();
+    }
+
+    private void ToggleInkPanel(object sender, RoutedEventArgs args)
+    {
+        statsTimer.Stop();
+        Diagnostics.Visibility = Visibility.Collapsed;
+        InkPanel.Visibility = InkPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    }
+}

@@ -1,5 +1,7 @@
 use stonenote_core::{Canvas, Stroke};
-use stonenote_ink::Pipeline;
+use stonenote_ink::{Geometry, Pipeline};
+const CAMERA_ROW: u64 = 7 * 4;
+const CAMERA_BYTES: u64 = 6 * CAMERA_ROW;
 use wgpu::*;
 
 fn vertex_buffer(d: &Device, bytes: u64) -> Buffer {
@@ -90,9 +92,9 @@ fn ink_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
                     attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3],
                 }),
                 Some(VertexBufferLayout {
-                    array_stride: 20,
+                    array_stride: CAMERA_ROW,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![2=>Float32x2,3=>Float32,4=>Float32x2],
+                    attributes: &vertex_attr_array![2=>Float32x2,3=>Float32,4=>Float32x2,5=>Float32x2],
                 }),
             ],
         },
@@ -132,6 +134,8 @@ pub struct Scene {
     pub visible: usize,
     pub updated: usize,
     pub ink: Pipeline,
+    pub geometry: Geometry,
+    pub antialias: bool,
 }
 impl Scene {
     pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Self {
@@ -146,6 +150,8 @@ impl Scene {
             visible: 0,
             updated: 0,
             ink: Pipeline::default(),
+            geometry: Geometry::default(),
+            antialias: true,
         }
     }
     pub fn clear(&mut self) {
@@ -187,6 +193,10 @@ impl Scene {
                     (c.view.zoom * dpi) as f32,
                     w as f32,
                     h as f32,
+                    match self.geometry {
+                        Geometry::Projected => 0.,
+                    },
+                    f32::from(self.antialias),
                 ]; 6],
             );
         }
@@ -215,7 +225,7 @@ impl Scene {
             pass.set_pipeline(&self.pipeline);
             for (i, mesh) in visible.into_iter().enumerate() {
                 pass.set_vertex_buffer(0, mesh.buffer.slice(..));
-                pass.set_vertex_buffer(1, self.cameras.slice(i as u64 * 120..));
+                pass.set_vertex_buffer(1, self.cameras.slice(i as u64 * CAMERA_BYTES..));
                 pass.draw(0..6, 0..mesh.used as u32);
             }
         }

@@ -1,12 +1,12 @@
-# StoneNote · Windows v0.0.3
+# StoneNote · Windows v0.0.4
 
-[打开 StoneNote](out/StoneNote-0.0.3/StoneNote.exe) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
+[打开 StoneNote](out/StoneNote-0.0.4/StoneNote.exe) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
 
 这个版本用于试写。采用白色无限画布和一支近黑色压感测试笔。**关闭程序或清空画布后，笔迹无法恢复。** 正式笔记保存、录制回放、撤销、橡皮擦和笔侧键交互尚未加入。
 
 ## 试写
 
-在 Windows 11 x64 上保留整个 `out/StoneNote-0.0.3` 目录，双击其中的 `StoneNote.exe`。依赖 .NET 11 x64、Windows App Runtime 1.8 x64 和 DX12。请使用能向 Windows 提供 Pointer Raw 的数位板驱动，如收不到笔数据可检查 Wacom 的 Windows Ink 选项。
+在 Windows 11 x64 上保留整个 `out/StoneNote-0.0.4` 目录，双击其中的 `StoneNote.exe`。依赖 .NET 11 x64、Windows App Runtime 1.8 x64 和 DX12。请使用能向 Windows 提供 Pointer Raw 的数位板驱动，如收不到笔数据可检查 Wacom 的 Windows Ink 选项。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -16,10 +16,17 @@
 | 滚轮 | 以鼠标位置为中心缩放 |
 | Ctrl 与加减键 | 以最近笔尖或操作位置为中心缩放，范围 5% 至 6400% |
 | Ctrl + 0 或点缩放百分比 | 恢复 100% |
+| F8 或工具栏「算法」 | 调整线性或 Gamma 压感、笔刷、笔宽和边缘抗锯齿 |
 | F11 / F12 | 切换全屏 / 打开或关闭诊断 |
 | 3 秒内点两次清空 | 清除笔迹和采样记录，重置视口与统计 |
 
 建议先在 Wacom 精确模式写小字、分数和上下标，再试普通模式。两种模式下分别轻点画布四角，快速画折线，笔尖保持接触时按 Ctrl 和加减键。观察墨迹是否对准笔尖、缩放前后是否连续。跨显示器时再检查一次对齐。
+
+## 算法对照
+
+调参会立即更新所有笔迹。切换参数不会改变原始采样、视口或笔迹分段。清空画布保留参数，恢复默认参数保留画布。设置只在当前会话生效。
+
+压感曲线支持线性和 Gamma。归一化压力取 0 至 1，Gamma 模式计算 p 的指定次幂，指数小于 1 增强轻压，大于 1 减弱轻压。等宽笔忽略压感，可用来隔离位置变化的影响。笔宽均为文档单位。
 
 ## 诊断读数
 

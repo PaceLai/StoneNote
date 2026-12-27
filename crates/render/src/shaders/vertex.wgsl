@@ -3,10 +3,11 @@ struct Edge {
     @builtin(position) pos: vec4f,
     @location(0) a: vec3f,
     @location(1) b: vec3f,
+    @location(2) @interpolate(flat) modes: vec2f,
 }
 @vertex fn vertex(@builtin(vertex_index) i:u32, @location(0) start_pt:vec3f,
     @location(1) end_pt:vec3f, @location(2) origin:vec2f, @location(3) scale:f32,
-    @location(4) viewport:vec2f) -> Edge {
+    @location(4) viewport:vec2f, @location(5) modes:vec2f) -> Edge {
     let a = vec3f(origin + start_pt.xy * scale, start_pt.z * scale);
     let b = vec3f(origin + end_pt.xy * scale, end_pt.z * scale);
     let delta = b.xy-a.xy;
@@ -16,5 +17,5 @@ struct Edge {
     let right = i == 1u || i == 4u || i == 5u;
     let bottom = i == 2u || i == 3u || i == 5u;
     let xy = select(a.xy-axis*r,b.xy+axis*r,right) + side*select(-r,r,bottom);
-    return Edge(vec4f(xy/viewport*vec2f(2,-2)+vec2f(-1,1),0,1), a,b);
+    return Edge(vec4f(xy/viewport*vec2f(2,-2)+vec2f(-1,1),0,1), a,b,modes);
 }

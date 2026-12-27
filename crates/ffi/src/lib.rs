@@ -6,6 +6,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 use stonenote_core::{Canvas, Point};
+mod settings;
 use stonenote_ink::Pipeline;
 use stonenote_platform_win::dx12::Renderer;
 use stonenote_platform_win::input::{Area, Event, Input, Mapping, Sample, Wake, hz, now};
@@ -54,12 +55,13 @@ impl Pressure {
     }
     fn summary(&self, pipeline: Pipeline) -> String {
         if self.stroke == 0 {
-            return "压感测试笔    等待落笔".into();
+            return "压感读数    等待落笔".into();
         }
         let mut result = match self.latest {
             Some((raw, (min, max), p)) => format!(
-                "最近落墨    HID {raw}    ({min}–{max})\n压感    {:.2}%    笔宽    {:.3}",
+                "最近落墨    HID {raw}    ({min}–{max})\n原始 {:.2}%    映射 {:.2}%\n文档笔宽    {:.3}",
                 p * 100.0,
+                pipeline.pressure.map(Some(p)).unwrap_or_default() * 100.,
                 pipeline.width(Some(p))
             ),
             None => format!(

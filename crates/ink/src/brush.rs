@@ -9,6 +9,7 @@ pub struct BrushPoint {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Brush {
     PressurePen { min: f64, max: f64 },
+    Fixed { width: f64 },
 }
 impl Default for Brush {
     fn default() -> Self {
@@ -21,6 +22,7 @@ impl Default for Brush {
 impl Brush {
     pub fn width(self, pressure: Option<f64>) -> f32 {
         match self {
+            Self::Fixed { width } => width as f32,
             Self::PressurePen { min, max } => {
                 pressure.map_or(1.89, |p| min + (max - min) * p) as f32
             }

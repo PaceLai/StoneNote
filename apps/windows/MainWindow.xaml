@@ -29,7 +29,7 @@
             <Border CornerRadius="8" Padding="12,0" Background="#DEEEEA" Height="34">
                 <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
                     <FontIcon Glyph="&#xED63;" FontSize="16" Foreground="#155F54"/>
-                    <TextBlock Text="压感测试笔" FontWeight="SemiBold" Foreground="#155F54"/>
+                    <TextBlock x:Name="BrushName" Text="压感测试笔" FontWeight="SemiBold" Foreground="#155F54"/>
                     <Ellipse Width="10" Height="10" Fill="#171C24"/>
                 </StackPanel>
             </Border>
@@ -43,6 +43,12 @@
                 </Button>
                 <Button Click="ZoomIn" ToolTipService.ToolTip="放大  Ctrl + +"><FontIcon Glyph="&#xE710;" FontSize="14"/></Button>
                 <Rectangle Width="1" Height="18" Fill="#CED6D7" Margin="9,0"/>
+                <Button Click="ToggleInkPanel" ToolTipService.ToolTip="书写算法  F8">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE9E9;" FontSize="15"/>
+                        <TextBlock Text="算法"/>
+                    </StackPanel>
+                </Button>
                 <Button x:Name="DiagnosticsButton" Click="ToggleStats" ToolTipService.ToolTip="性能诊断  F12">
                     <FontIcon Glyph="&#xE9D9;" FontSize="16"/>
                 </Button>
@@ -65,6 +71,75 @@
             <Grid x:Name="Host" Background="White">
                 <SwapChainPanel x:Name="Panel"/>
             </Grid>
+            <Border x:Name="InkPanel" Grid.Column="1" Width="310" Padding="20,16" BorderBrush="#DFE4E5" BorderThickness="1,0,0,0" Visibility="Collapsed">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="12">
+                        <Grid>
+                            <TextBlock Text="书写算法" FontSize="18" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <Button HorizontalAlignment="Right" Click="ToggleInkPanel" ToolTipService.ToolTip="收起  F8">
+                                <FontIcon Glyph="&#xE711;" FontSize="13"/>
+                            </Button>
+                        </Grid>
+                        <TextBlock Text="调整会立即应用到整张画布，保留原始采样。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
+                        <Grid>
+                            <TextBlock Text="轨迹处理" Foreground="#47595C"/>
+                            <TextBlock Text="原始轨迹" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <ComboBox Header="笔刷" x:Name="BrushChoice" SelectedIndex="0" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="压感测试笔"/>
+                            <ComboBoxItem Content="等宽笔"/>
+                        </ComboBox>
+                        <StackPanel x:Name="PenControls" Spacing="8">
+                            <ComboBox Header="压感映射" x:Name="PressureChoice" SelectedIndex="0" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="线性"/>
+                                <ComboBoxItem Content="Gamma 曲线"/>
+                            </ComboBox>
+                            <StackPanel x:Name="GammaControls" Visibility="Collapsed">
+                                <StackPanel>
+                            <Grid>
+                                <TextBlock Text="指数" Foreground="#47595C"/>
+                                <TextBlock x:Name="GammaText" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                            </Grid>
+                            <Slider x:Name="Exponent" Minimum="0.25" Maximum="4" StepFrequency="0.05" Value="1.6" AutomationProperties.Name="指数"/>
+                        </StackPanel>
+                                <TextBlock Text="小于 1 放大轻压，大于 1 减弱轻压。" FontSize="12" Foreground="#526467"/>
+                            </StackPanel>
+                            <StackPanel>
+                            <Grid>
+                                <TextBlock Text="最小笔宽" Foreground="#47595C"/>
+                                <TextBlock x:Name="LightText" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                            </Grid>
+                            <Slider x:Name="LightWidth" Minimum="0.1" Maximum="32" StepFrequency="0.1" Value="0.6" AutomationProperties.Name="最小笔宽"/>
+                        </StackPanel>
+                            <StackPanel>
+                            <Grid>
+                                <TextBlock Text="最大笔宽" Foreground="#47595C"/>
+                                <TextBlock x:Name="HeavyText" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                            </Grid>
+                            <Slider x:Name="HeavyWidth" Minimum="0.1" Maximum="32" StepFrequency="0.1" Value="12.6" AutomationProperties.Name="最大笔宽"/>
+                        </StackPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="FixedControls" Visibility="Collapsed">
+                            <StackPanel>
+                            <Grid>
+                                <TextBlock Text="固定笔宽" Foreground="#47595C"/>
+                                <TextBlock x:Name="FixedText" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                            </Grid>
+                            <Slider x:Name="FixedWidth" Minimum="0.1" Maximum="32" StepFrequency="0.1" Value="2" AutomationProperties.Name="固定笔宽"/>
+                        </StackPanel>
+                        </StackPanel>
+                        <Grid>
+                            <TextBlock Text="笔迹几何" Foreground="#47595C"/>
+                            <TextBlock Text="投影基准" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Grid>
+                            <TextBlock Text="边缘抗锯齿" VerticalAlignment="Center"/>
+                            <ToggleSwitch x:Name="SmoothingEdges" IsOn="True" OffContent="" OnContent="" HorizontalAlignment="Right" MinWidth="0" AutomationProperties.Name="边缘抗锯齿"/>
+                        </Grid>
+                        <Button Content="恢复默认参数" Background="#DEEEEA" Foreground="#155F54" HorizontalAlignment="Stretch" Click="ResetInkSettings"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
             <Border x:Name="Diagnostics" Grid.Column="1" Width="310" Padding="20,22" BorderBrush="#DFE4E5" BorderThickness="1,0,0,0" Visibility="Collapsed">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Spacing="14">

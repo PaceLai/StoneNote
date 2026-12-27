@@ -31,11 +31,11 @@ fn offscreen_dx12_incremental_ink() {
         used: 0,
         ink: Pipeline::default(),
     };
-    let camera = vertex_buffer(&d, 120);
+    let camera = vertex_buffer(&d, CAMERA_BYTES);
     q.write_buffer(
         &camera,
         0,
-        bytemuck::cast_slice(&[[8.5f32, 16.5, 1., 64., 64.]; 6]),
+        bytemuck::cast_slice(&[[8.5f32, 16.5, 1., 64., 64., 0., 1.]; 6]),
     );
     for (i, (pos, pressure)) in [
         ([8.5, 16.5], None),

@@ -31,7 +31,8 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         queue = DispatcherQueue;
-        Title = "StoneNote  ·  0.0.3  ·  压感测试";
+        SetupInkPanel();
+        Title = "StoneNote  ·  0.0.4  ·  压感测试";
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
@@ -63,6 +64,7 @@ public sealed partial class MainWindow : Window
             active = null;
             statsTimer.Stop();
             retry.Stop();
+            settingsTimer.Stop();
             confirmTimer.Stop();
             if (session != 0) sn_close(session);
             session = 0;
@@ -141,6 +143,7 @@ public sealed partial class MainWindow : Window
         try
         {
             text[0] = 0;
+            if (settingsChanged && !ApplyInkSettings()) return;
             int result = sn_tick(session, command, in layout, anchor.X, anchor.Y, steps, out double zoom, text);
             if (result < 0) { Fail(Message()); return; }
             if (result > 0 && !retry.IsEnabled) retry.Start();
@@ -170,6 +173,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            InkPanel.Visibility = Visibility.Collapsed;
             Diagnostics.Visibility = Visibility.Visible;
             RefreshStats();
             statsTimer.Start();
