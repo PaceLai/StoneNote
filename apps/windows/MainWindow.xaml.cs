@@ -32,7 +32,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         queue = DispatcherQueue;
         SetupInkPanel();
-        Title = "StoneNote  ·  0.0.4  ·  压感测试";
+        Title = "StoneNote  ·  0.0.5  ·  压感测试";
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
@@ -44,7 +44,7 @@ public sealed partial class MainWindow : Window
             Tick(Command.Wheel, point.Position, point.Properties.MouseWheelDelta / 120.0);
             args.Handled = true;
         };
-        Root.SizeChanged += (_, _) => Hint.Visibility = Root.ActualWidth > 740 ? Visibility.Visible : Visibility.Collapsed;
+        Root.SizeChanged += (_, _) => Hint.Visibility = Root.ActualWidth > 860 ? Visibility.Visible : Visibility.Collapsed;
         Host.Loaded += (_, _) =>
         {
             Root.XamlRoot.Changed += (_, _) => UpdateLayout();
@@ -179,6 +179,7 @@ public sealed partial class MainWindow : Window
             statsTimer.Start();
         }
     }
+    private void GeometryClick(object sender, RoutedEventArgs args) => SwitchGeometry();
     private void ZoomOut(object sender, RoutedEventArgs args) => Tick(Command.ZoomOut);
     private void ZoomIn(object sender, RoutedEventArgs args) => Tick(Command.ZoomIn);
     private void ResetZoom(object sender, RoutedEventArgs args) => Tick(Command.Reset);

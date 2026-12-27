@@ -39,6 +39,7 @@ impl InkSettings {
         };
         let geometry = match self.geometry {
             0 => Geometry::Projected,
+            1 => Geometry::Tangent,
             _ => return Err("未知几何算法".into()),
         };
         Ok((

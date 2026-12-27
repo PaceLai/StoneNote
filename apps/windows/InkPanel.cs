@@ -15,7 +15,10 @@ public sealed partial class MainWindow
     private void SetupInkPanel()
     {
         BrushChoice.SelectedIndex = PressureChoice.SelectedIndex = 0;
+        GeometryChoice.SelectedIndex = 1;
         Shortcut(VirtualKey.F8, () => ToggleInkPanel(this, null!));
+        Shortcut(VirtualKey.F9, SwitchGeometry);
+        GeometryChoice.SelectionChanged += (_, _) => SettingsChanged();
         BrushChoice.SelectionChanged += (_, _) => SettingsChanged();
         PressureChoice.SelectionChanged += (_, _) => SettingsChanged();
         SmoothingEdges.Toggled += (_, _) => SettingsChanged();
@@ -44,6 +47,7 @@ public sealed partial class MainWindow
         PenControls.Visibility = pen ? Visibility.Visible : Visibility.Collapsed;
         FixedControls.Visibility = pen ? Visibility.Collapsed : Visibility.Visible;
         GammaControls.Visibility = PressureChoice.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        GeometryName.Text = GeometryChoice.SelectedIndex == 1 ? "外公切线" : "投影基准";
         BrushName.Text = pen ? "压感测试笔" : "等宽笔";
         LightText.Text = LightWidth.Value.ToString("0.0");
         HeavyText.Text = HeavyWidth.Value.ToString("0.0");
@@ -60,7 +64,7 @@ public sealed partial class MainWindow
         {
             Brush = BrushChoice.SelectedIndex,
             Pressure = PressureChoice.SelectedIndex,
-            Geometry = 0,
+            Geometry = GeometryChoice.SelectedIndex,
             Antialias = SmoothingEdges.IsOn ? 1 : 0,
             Minimum = LightWidth.Value,
             Maximum = HeavyWidth.Value,
@@ -80,6 +84,7 @@ public sealed partial class MainWindow
     {
         editing = true;
         BrushChoice.SelectedIndex = PressureChoice.SelectedIndex = 0;
+        GeometryChoice.SelectedIndex = 1;
         LightWidth.Value = 0.6;
         HeavyWidth.Value = 12.6;
         FixedWidth.Value = 2;
@@ -88,6 +93,8 @@ public sealed partial class MainWindow
         editing = false;
         SettingsChanged();
     }
+
+    private void SwitchGeometry() => GeometryChoice.SelectedIndex = 1 - GeometryChoice.SelectedIndex;
 
     private void ToggleInkPanel(object sender, RoutedEventArgs args)
     {

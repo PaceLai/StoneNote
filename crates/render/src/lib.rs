@@ -1,5 +1,7 @@
 use stonenote_core::{Canvas, Stroke};
 use stonenote_ink::{Geometry, Pipeline};
+// Two local discs + their common tangent, independent of zoom and display mode.
+const SEGMENT_BYTES: u64 = 8 * 4;
 const CAMERA_ROW: u64 = 7 * 4;
 const CAMERA_BYTES: u64 = 6 * CAMERA_ROW;
 use wgpu::*;
@@ -34,23 +36,33 @@ impl Mesh {
         if self.used == points.len() {
             return 0;
         }
-        let bytes = points.len() as u64 * 24;
+        let bytes = points.len() as u64 * SEGMENT_BYTES;
         if self.buffer.size() < bytes {
             let bigger = vertex_buffer(d, bytes.next_power_of_two());
             // Copy the immutable prefix on the GPU. Queue writes touch only the suffix.
             if self.used > 0 {
-                e.copy_buffer_to_buffer(&self.buffer, 0, &bigger, 0, self.used as u64 * 24);
+                e.copy_buffer_to_buffer(
+                    &self.buffer,
+                    0,
+                    &bigger,
+                    0,
+                    self.used as u64 * SEGMENT_BYTES,
+                );
             }
             self.buffer = bigger;
         }
         let o = points[0].pos;
         let rows: Vec<_> = ink
             .segments(points, self.used)
-            .map(|segment| segment.local_discs(o))
+            .map(|segment| {
+                let [[x0, y0, r0], [x1, y1, r1]] = segment.local_discs(o);
+                let [tx, ty] = segment.external_tangent().unwrap_or([0., 0.]);
+                [x0, y0, r0, x1, y1, r1, tx, ty]
+            })
             .collect();
         q.write_buffer(
             &self.buffer,
-            self.used as u64 * 24,
+            self.used as u64 * SEGMENT_BYTES,
             bytemuck::cast_slice(&rows),
         );
         self.used = points.len();
@@ -87,9 +99,9 @@ fn ink_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
             compilation_options: Default::default(),
             buffers: &[
                 Some(VertexBufferLayout {
-                    array_stride: 24,
+                    array_stride: SEGMENT_BYTES,
                     step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3],
+                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,6=>Float32x2],
                 }),
                 Some(VertexBufferLayout {
                     array_stride: CAMERA_ROW,
@@ -195,6 +207,7 @@ impl Scene {
                     h as f32,
                     match self.geometry {
                         Geometry::Projected => 0.,
+                        Geometry::Tangent => 1.,
                     },
                     f32::from(self.antialias),
                 ]; 6],

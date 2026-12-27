@@ -33,9 +33,16 @@
                     <Ellipse Width="10" Height="10" Fill="#171C24"/>
                 </StackPanel>
             </Border>
-            <TextBlock x:Name="Hint" Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"
-                FontSize="12" Foreground="#626C71" TextTrimming="CharacterEllipsis"
-                Text="空格 + 拖动平移     Ctrl + 加减键缩放"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <Button Click="GeometryClick" ToolTipService.ToolTip="切换几何算法  F9">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock x:Name="GeometryName" Text="外公切线" Foreground="#155F54"/>
+                        <FontIcon Glyph="&#xE8AB;" FontSize="13" Foreground="#155F54"/>
+                    </StackPanel>
+                </Button>
+                <TextBlock x:Name="Hint" VerticalAlignment="Center" FontSize="12" Foreground="#626C71"
+                           Text="空格 + 拖动平移     Ctrl + 加减键缩放"/>
+            </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                 <Button Click="ZoomOut" ToolTipService.ToolTip="缩小  Ctrl + −"><FontIcon Glyph="&#xE738;" FontSize="14"/></Button>
                 <Button Click="ResetZoom" ToolTipService.ToolTip="实际大小  Ctrl + 0" Width="70">
@@ -128,10 +135,10 @@
                             <Slider x:Name="FixedWidth" Minimum="0.1" Maximum="32" StepFrequency="0.1" Value="2" AutomationProperties.Name="固定笔宽"/>
                         </StackPanel>
                         </StackPanel>
-                        <Grid>
-                            <TextBlock Text="笔迹几何" Foreground="#47595C"/>
-                            <TextBlock Text="投影基准" HorizontalAlignment="Right"/>
-                        </Grid>
+                        <ComboBox Header="笔迹几何    F9 切换" x:Name="GeometryChoice" SelectedIndex="1" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="投影基准  ·  旧版"/>
+                            <ComboBoxItem Content="外公切线  ·  默认"/>
+                        </ComboBox>
                         <Grid>
                             <TextBlock Text="边缘抗锯齿" VerticalAlignment="Center"/>
                             <ToggleSwitch x:Name="SmoothingEdges" IsOn="True" OffContent="" OnContent="" HorizontalAlignment="Right" MinWidth="0" AutomationProperties.Name="边缘抗锯齿"/>
