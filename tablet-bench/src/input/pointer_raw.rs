@@ -54,10 +54,12 @@ impl Raw {
             match (p.usagePageId, p.usageId) {
                 (1, 0x30) => {
                     s.x = Some(v);
+                    s.x_min = Some(p.logicalMin);
                     s.x_max = Some(p.logicalMax)
                 }
                 (1, 0x31) => {
                     s.y = Some(v);
+                    s.y_min = Some(p.logicalMin);
                     s.y_max = Some(p.logicalMax)
                 }
                 (13, 0x30) => {

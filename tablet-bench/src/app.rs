@@ -19,9 +19,16 @@ struct Session {
     hz: usize,
     errors: usize,
 }
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Mapping,
+    Thread,
+    Free,
+}
 pub struct App {
     lab: crate::experiment::Lab,
-    experiment: bool,
+    tab: Tab,
+    mapping: crate::mapping::Lab,
     hwnd: HWND,
     backend: Backend,
     devices: Vec<String>,
@@ -56,7 +63,8 @@ impl App {
             hwnd: HWND(w.hwnd.get() as *mut _),
             backend: Backend::PointerRaw,
             lab: Default::default(),
-            experiment: true,
+            tab: Tab::Mapping,
+            mapping: Default::default(),
             devices: vec![],
             index: 0,
             run: Session::default(),
@@ -97,13 +105,23 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.strong("Tablet Bench");
                     ui.separator();
-                    ui.add_enabled_ui(!self.lab.running() && self.run.capture.is_none(), |ui| {
-                        ui.selectable_value(&mut self.experiment, true, "Pointer Raw 实验");
-                        ui.selectable_value(&mut self.experiment, false, "自由测试");
-                    });
+                    ui.add_enabled_ui(
+                        !self.lab.running()
+                            && !self.mapping.running()
+                            && self.run.capture.is_none(),
+                        |ui| {
+                            ui.selectable_value(&mut self.tab, Tab::Mapping, "坐标映射");
+                            ui.selectable_value(&mut self.tab, Tab::Thread, "Pointer Raw 实验");
+                            ui.selectable_value(&mut self.tab, Tab::Free, "自由测试");
+                        },
+                    );
                 });
             });
-        if self.experiment {
+        if self.tab == Tab::Mapping {
+            self.mapping.update(ctx, self.hwnd);
+            return;
+        }
+        if self.tab == Tab::Thread {
             self.lab.update(ctx, self.hwnd);
             return;
         }

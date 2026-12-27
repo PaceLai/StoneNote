@@ -37,6 +37,11 @@ pub struct PenSample {
     pub history_count: Option<usize>,
     pub x: Option<i32>,
     pub y: Option<i32>,
+    // Keep the existing free-test and latency CSV schemas unchanged.
+    #[serde(skip)]
+    pub x_min: Option<i32>,
+    #[serde(skip)]
+    pub y_min: Option<i32>,
     pub x_max: Option<i32>,
     pub y_max: Option<i32>,
     pub himetric_x: Option<i32>,

@@ -18,7 +18,24 @@ pub fn screen_area(parent: HWND, mut area: Area) -> Area {
     area[1] += o.y;
     area
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rects {
+    pub device: [i32; 4],
+    pub display: [i32; 4],
+}
+fn query_rects(device: usize) -> Result<Rects, i32> {
+    use windows::Win32::UI::Input::Pointer::GetPointerDeviceRects;
+    let (mut dev, mut display) = (RECT::default(), RECT::default());
+    unsafe { GetPointerDeviceRects(HANDLE(device as *mut _), &mut dev, &mut display) }
+        .map_err(|e| e.code().0)?;
+    let edges = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    Ok(Rects {
+        device: edges(dev),
+        display: edges(display),
+    })
+}
 pub struct Packet {
+    pub rects: Option<Result<Rects, i32>>,
     pub recv: u64,
     pub read: u64,
     pub publish: u64,
@@ -26,6 +43,7 @@ pub struct Packet {
     pub data: Batch,
 }
 struct Sink {
+    mapping: bool,
     tx: Sender<Packet>,
     wake: Arc<dyn Fn() + Send + Sync>,
     triggered: Cell<bool>,
@@ -66,7 +84,18 @@ unsafe extern "system" fn handler(
                         }
                         Err(_) => !s.warned.replace(true),
                     };
+                    // Query here, before dispatching another event. A later UI
+                    // query may already see the next driver mapping.
+                    let rects = if s.mapping {
+                        data.as_ref()
+                            .ok()
+                            .and_then(|v| v.first())
+                            .map(|p| query_rects(p.device))
+                    } else {
+                        None
+                    };
                     let packet = Packet {
+                        rects,
                         recv: t.qpc,
                         read,
                         thread: tid(),
@@ -152,8 +181,20 @@ impl Probe {
         dedicated: bool,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
+        Self::start(area, dedicated, wake, false)
+    }
+    pub fn mapping(area: Area, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+        Self::start(area, true, wake, true)
+    }
+    fn start(
+        area: Area,
+        dedicated: bool,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        mapping: bool,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let sink = Sink {
+            mapping,
             tx,
             wake,
             triggered: Cell::new(false),

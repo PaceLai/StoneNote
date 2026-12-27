@@ -309,6 +309,7 @@ mod tests {
                 ..Default::default()
             };
             r.accept(Packet {
+                rects: None,
                 recv,
                 read: recv + 10,
                 publish: recv + 12,
@@ -347,6 +348,7 @@ mod tests {
         for points in samples.chunk_by(|a, b| a.recv_qpc == b.recv_qpc) {
             let recv = points[0].recv_qpc;
             r.accept(Packet {
+                rects: None,
                 recv,
                 read: recv,
                 publish: recv,

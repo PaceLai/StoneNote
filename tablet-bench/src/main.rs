@@ -4,6 +4,7 @@ mod app;
 mod experiment;
 mod export;
 mod input;
+mod mapping;
 mod sample;
 mod ui;
 use eframe::egui;
