@@ -1,0 +1,22 @@
+# Android Studio and local SDK
+*.iml
+/.idea/
+.gradle/
+.kotlin/
+local.properties
+.DS_Store
+
+# Build output and profiling
+build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.hprof
+
+# Signing credentials
+*.jks
+*.keystore
+keystore.properties
+key.properties

@@ -1,6 +1,6 @@
 # StoneNote · Windows v0.0.5
 
-[打开 StoneNote](out/StoneNote-0.0.5/StoneNote.exe) · [开发交接](docs/windows-prototype-handoff.md) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
+[Windows 构建说明](#实现与构建) · [开发交接](docs/windows-prototype-handoff.md) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
 
 这个版本用于试写。默认使用白色无限画布、压感测试笔和外公切线几何，可切换等宽笔。**关闭程序或清空画布后，笔迹无法恢复。** 正式笔记保存、录制回放、撤销、橡皮擦和笔侧键交互尚未加入。
 
@@ -62,3 +62,9 @@ wgpu 使用 DX12 实例化绘制相邻样本间的变宽线段，WGSL 处理圆�
 ~~~
 
 去掉 `-Test` 可跳过测试。测试包括 DX12 离屏像素回读，需要可用的 DX12 适配器。存在本机 Tablet Bench 基线文件时会额外验证内核对其中接触点的保留情况。自动测试未覆盖 WinUI 窗口命中、跨屏 DPI、真实 Wacom 精确模式、刷新率和端到端手感。
+
+## Android 工程
+
+[apps/android](apps/android) 是独立的 Jetpack Compose 示例工程，目前只显示问候页面，尚未接入书写功能。用 Android Studio 打开该目录，安装 Android SDK 37，待 Gradle 同步完成后，在 API 37 或更高版本的设备或模拟器上运行。
+
+在 Windows 上进入该目录，运行 `.\gradlew.bat :app:assembleDebug` 可构建调试版 APK。
