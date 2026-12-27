@@ -1,6 +1,6 @@
 # StoneNote · Windows v0.0.5
 
-[打开 StoneNote](out/StoneNote-0.0.5/StoneNote.exe) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
+[打开 StoneNote](out/StoneNote-0.0.5/StoneNote.exe) · [开发交接](docs/windows-prototype-handoff.md) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
 
 这个版本用于试写。默认使用白色无限画布、压感测试笔和外公切线几何，可切换等宽笔。**关闭程序或清空画布后，笔迹无法恢复。** 正式笔记保存、录制回放、撤销、橡皮擦和笔侧键交互尚未加入。
 
