@@ -29,6 +29,7 @@ fn offscreen_dx12_incremental_ink() {
     let mut mesh = Mesh {
         buffer: vertex_buffer(&d, 24),
         used: 0,
+        ink: Pipeline::default(),
     };
     let camera = vertex_buffer(&d, 120);
     q.write_buffer(
@@ -47,8 +48,14 @@ fn offscreen_dx12_incremental_ink() {
     {
         let mut encoder = d.create_command_encoder(&Default::default());
         c.contact(1, i as u64, pos, pressure, false);
-        assert_eq!(mesh.append(&d, &q, &mut encoder, &c.strokes[0]), 1);
-        assert_eq!(mesh.append(&d, &q, &mut encoder, &c.strokes[0]), 0);
+        assert_eq!(
+            mesh.append(&d, &q, &mut encoder, &c.strokes[0], Pipeline::default()),
+            1
+        );
+        assert_eq!(
+            mesh.append(&d, &q, &mut encoder, &c.strokes[0], Pipeline::default()),
+            0
+        );
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: &[Some(RenderPassColorAttachment {

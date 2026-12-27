@@ -1,4 +1,5 @@
 use stonenote_core::{Canvas, Stroke};
+use stonenote_ink::Pipeline;
 use wgpu::*;
 
 fn vertex_buffer(d: &Device, bytes: u64) -> Buffer {
@@ -12,10 +13,22 @@ fn vertex_buffer(d: &Device, bytes: u64) -> Buffer {
 struct Mesh {
     buffer: Buffer,
     used: usize,
+    ink: Pipeline,
 }
 impl Mesh {
-    fn append(&mut self, d: &Device, q: &Queue, e: &mut CommandEncoder, s: &Stroke) -> usize {
-        let points = &s.points;
+    fn append(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        s: &Stroke,
+        ink: Pipeline,
+    ) -> usize {
+        let points = s.samples();
+        if self.ink != ink {
+            self.ink = ink;
+            self.used = 0;
+        }
         if self.used == points.len() {
             return 0;
         }
@@ -29,16 +42,9 @@ impl Mesh {
             self.buffer = bigger;
         }
         let o = points[0].pos;
-        let local = |i: usize| {
-            let p = points[i];
-            [
-                (p.pos[0] - o[0]) as f32,
-                (p.pos[1] - o[1]) as f32,
-                p.width * 0.5,
-            ]
-        };
-        let rows: Vec<_> = (self.used..points.len())
-            .map(|i| [local(i.saturating_sub(1)), local(i)])
+        let rows: Vec<_> = ink
+            .segments(points, self.used)
+            .map(|segment| segment.local_discs(o))
             .collect();
         q.write_buffer(
             &self.buffer,
@@ -51,7 +57,19 @@ impl Mesh {
 }
 
 fn ink_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
-    let shader = device.create_shader_module(include_wgsl!("ink.wgsl"));
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("StoneNote ink"),
+        source: ShaderSource::Wgsl(
+            concat!(
+                include_str!("shaders/vertex.wgsl"),
+                "\n",
+                include_str!("shaders/geometry.wgsl"),
+                "\n",
+                include_str!("shaders/raster.wgsl")
+            )
+            .into(),
+        ),
+    });
     // Min combines overlapping edges without making repeated samples darker.
     let blend = BlendComponent {
         src_factor: BlendFactor::One,
@@ -98,124 +116,70 @@ fn ink_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
         cache: None,
     })
 }
-pub struct Renderer {
-    composition_scale: f64,
-    surface: Surface<'static>,
-    config: SurfaceConfiguration,
+
+pub struct Target<'a> {
+    pub view: &'a TextureView,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: f64,
+}
+pub struct Scene {
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
     meshes: Vec<Option<Mesh>>,
     cameras: Buffer,
-    pub adapter: String,
     pub visible: usize,
     pub updated: usize,
+    pub ink: Pipeline,
 }
-impl Renderer {
-    /// # Safety
-    /// panel must be a live WinUI 3 ISwapChainPanelNative, on its UI thread.
-    pub unsafe fn new(panel: *mut std::ffi::c_void, w: u32, h: u32) -> Result<Self, String> {
-        let instance = Instance::default();
-        let surface =
-            unsafe { instance.create_surface_unsafe(SurfaceTargetUnsafe::SwapChainPanel(panel)) }
-                .map_err(|e| e.to_string())?;
-        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            power_preference: PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .map_err(|e| e.to_string())?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))
-                .map_err(|e| e.to_string())?;
-        let mut config = surface
-            .get_default_config(&adapter, w, h)
-            .ok_or("DX12 无可用的画布格式")?;
-        if let Some(format) = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(|f| *f == TextureFormat::Bgra8Unorm || *f == TextureFormat::Rgba8Unorm)
-        {
-            config.format = format;
-        }
-        config.present_mode = PresentMode::Fifo;
-        config.desired_maximum_frame_latency = 1;
-        surface.configure(&device, &config);
-        let pipeline = ink_pipeline(&device, config.format);
+impl Scene {
+    pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Self {
+        let pipeline = ink_pipeline(&device, format);
         let cameras = vertex_buffer(&device, 4096);
-        Ok(Self {
-            composition_scale: 0.,
-            surface,
-            config,
+        Self {
             device,
             queue,
             pipeline,
-            meshes: vec![],
             cameras,
-            adapter: adapter.get_info().name,
+            meshes: vec![],
             visible: 0,
             updated: 0,
-        })
-    }
-    pub fn resize(&mut self, w: u32, h: u32) {
-        if (self.config.width, self.config.height) != (w, h) {
-            self.composition_scale = 0.;
-            self.config.width = w;
-            self.config.height = h;
-            self.surface.configure(&self.device, &self.config);
+            ink: Pipeline::default(),
         }
     }
     pub fn clear(&mut self) {
-        self.meshes.clear();
+        self.meshes.clear()
     }
-    pub fn draw(&mut self, c: &Canvas, dpi: f64) -> Result<bool, String> {
-        if dpi != self.composition_scale {
-            // XAML applies a composition scale. Cancel it once because the
-            // render target and the shader already use physical pixels.
-            let matrix = windows::Win32::Graphics::Dxgi::DXGI_MATRIX_3X2_F {
-                _11: 1. / dpi as f32,
-                _22: 1. / dpi as f32,
-                ..Default::default()
-            };
-            unsafe {
-                let hal = self
-                    .surface
-                    .as_hal::<hal::api::Dx12>()
-                    .ok_or("Missing DX12 surface")?;
-                let sc = hal.swap_chain().ok_or("Missing DXGI swap chain")?;
-                sc.SetMatrixTransform(&matrix).map_err(|e| e.to_string())?;
-            }
-            self.composition_scale = dpi;
-        }
-        let frame = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
-            CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                self.composition_scale = 0.;
-                return Ok(false);
-            }
-            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(false),
-            err => return Err(format!("DX12 画布不可用 {err:?}")),
-        };
+    pub fn render(&mut self, c: &Canvas, target: Target<'_>) {
+        let Target {
+            view,
+            width: w,
+            height: h,
+            dpi,
+        } = target;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let w = self.config.width;
-        let h = self.config.height;
+
         let mut cameras = vec![];
         let mut visible = vec![];
         self.updated = 0;
         self.meshes.resize_with(c.strokes.len(), || None);
         for (s, slot) in c.strokes.iter().zip(&mut self.meshes) {
-            if !s.visible(c.view, [w as f64 / dpi, h as f64 / dpi]) {
+            if !s.visible(
+                c.view,
+                [w as f64 / dpi, h as f64 / dpi],
+                self.ink.brush.max_radius(),
+            ) {
                 continue;
             }
             let mesh = slot.get_or_insert_with(|| Mesh {
                 buffer: vertex_buffer(&self.device, 1024),
                 used: 0,
+                ink: self.ink,
             });
-            self.updated += mesh.append(&self.device, &self.queue, &mut encoder, s);
+            self.updated += mesh.append(&self.device, &self.queue, &mut encoder, s, self.ink);
             visible.push(mesh);
-            let [x, y] = c.view.screen(s.points[0].pos);
+            let [x, y] = c.view.screen(s.samples()[0].pos);
             cameras.push(
                 [[
                     (x * dpi) as f32,
@@ -234,11 +198,11 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.cameras, 0, data);
         }
-        let view = frame.texture.create_view(&Default::default());
+
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
@@ -256,10 +220,7 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        Ok(true)
     }
 }
-
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests;

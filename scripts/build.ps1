@@ -1,7 +1,11 @@
-param([switch]$Test, [string]$OutputDir = 'out/StoneNote-Pressure')
+param([switch]$Test, [string]$OutputDir)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
+    if (!$OutputDir) {
+        $version = ([xml](Get-Content -Raw apps/windows/StoneNote.csproj)).Project.PropertyGroup.Version
+        $OutputDir = "out/StoneNote-$version"
+    }
     if ($Test) {
         cargo test --workspace --release --locked
         if ($LASTEXITCODE) { throw "Rust tests failed" }

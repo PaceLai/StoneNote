@@ -1,0 +1,12 @@
+[package]
+name = "stonenote-platform-win"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+stonenote-ink.workspace = true
+stonenote-core.workspace = true
+stonenote-render = { path = "../render" }
+windows.workspace = true
+wgpu = { workspace = true, features = ["dx12"] }
+pollster = "0.4"

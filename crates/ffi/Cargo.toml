@@ -6,5 +6,5 @@ edition.workspace = true
 crate-type = ["cdylib"]
 [dependencies]
 stonenote-core.workspace = true
-stonenote-render = { path = "../render" }
-stonenote-input-win = { path = "../input-win" }
+stonenote-ink.workspace = true
+stonenote-platform-win = { path = "../platform-win" }

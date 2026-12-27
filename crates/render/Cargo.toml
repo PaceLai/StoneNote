@@ -5,7 +5,10 @@ edition.workspace = true
 
 [dependencies]
 stonenote-core.workspace = true
-wgpu = { version = "=31.0.1", default-features = false, features = ["std","wgsl","dx12"] }
-bytemuck = { version = "1", features = ["derive"] }
+stonenote-ink.workspace = true
+wgpu.workspace = true
+bytemuck = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
 pollster = "0.4"
-windows = {version="0.62.2", features=["Win32_Graphics_Dxgi"]}

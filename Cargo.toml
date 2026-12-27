@@ -4,9 +4,11 @@ exclude = ["tablet-bench"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 
 [workspace.dependencies]
+stonenote-ink = { path = "crates/ink" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std","wgsl"] }
 stonenote-core = { path = "crates/core" }
-windows = { version = "0.61", features = ["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_UI_Input_Pointer","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input","Win32_UI_Controls","Win32_System_Performance","Win32_Graphics_Gdi","Win32_UI_HiDpi","Win32_UI_Shell","Win32_System_Threading"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi","Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_UI_Input_Pointer","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input","Win32_UI_Controls","Win32_System_Performance","Win32_Graphics_Gdi","Win32_UI_HiDpi","Win32_UI_Shell","Win32_System_Threading"] }

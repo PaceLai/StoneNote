@@ -39,7 +39,7 @@ fn tablet_bench_baseline() {
     let actual: Vec<_> = c
         .strokes
         .iter()
-        .flat_map(|s| s.points.iter().map(|p| (p.time, p.pos, p.pressure)))
+        .flat_map(|s| s.samples().iter().map(|p| (p.time, p.pos, p.pressure)))
         .collect();
     assert_eq!(actual, received);
 }

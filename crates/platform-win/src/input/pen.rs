@@ -37,7 +37,7 @@ impl Sample {
     pub fn normalized(&self) -> Option<f64> {
         let (min, max) = self.range?;
         let raw = self.pressure?;
-        (max > min).then(|| (f64::from(raw) - f64::from(min)) / (f64::from(max) - f64::from(min)))
+        stonenote_ink::sample::normalize(raw, min, max)
     }
 }
 

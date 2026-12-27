@@ -1,12 +1,12 @@
-# StoneNote · Windows v0.0.2
+# StoneNote · Windows v0.0.3
 
-[打开 StoneNote](out/StoneNote-Pressure/StoneNote.exe) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
+[打开 StoneNote](out/StoneNote-0.0.3/StoneNote.exe) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md)
 
 这个版本用于试写。采用白色无限画布和一支近黑色压感测试笔。**关闭程序或清空画布后，笔迹无法恢复。** 正式笔记保存、录制回放、撤销、橡皮擦和笔侧键交互尚未加入。
 
 ## 试写
 
-在 Windows 11 x64 上保留整个 `out/StoneNote-Pressure` 目录，双击其中的 `StoneNote.exe`。依赖 .NET 11 x64、Windows App Runtime 1.8 x64 和 DX12。请使用能向 Windows 提供 Pointer Raw 的数位板驱动，如收不到笔数据可检查 Wacom 的 Windows Ink 选项。
+在 Windows 11 x64 上保留整个 `out/StoneNote-0.0.3` 目录，双击其中的 `StoneNote.exe`。依赖 .NET 11 x64、Windows App Runtime 1.8 x64 和 DX12。请使用能向 Windows 提供 Pointer Raw 的数位板驱动，如收不到笔数据可检查 Wacom 的 Windows Ink 选项。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -31,6 +31,11 @@
 - 画布启动或渲染出错时请留意顶部提示。未处理的 XAML 异常会尝试写入 `%TEMP%\StoneNote-error.log`。
 
 ## 实现与构建
+
+- `crates/ink` 独立处理采样、轨迹、压力、笔刷和几何描述，不依赖操作系统或 GPU。
+- `crates/core` 保存文档采样与视口。笔迹不存派生笔宽。
+- `crates/render` 按可见性增量生成 GPU 缓存，分别处理几何距离、像素覆盖与混合。
+- `crates/platform-win` 负责 Win32 输入及 WinUI DX12 表面。`crates/ffi` 连接 C# 窗口和 Rust 会话。
 
 C# WinUI 3 承载 SwapChainPanel。Rust 在独立 Win32 线程创建覆盖画布的输入子窗口，按批次读取 Pointer Raw，保留历史样本和原始压感。界面线程通过 C ABI 消费批次，按事件时刻对应的视口生成世界坐标。没有平滑、预测或采样点精简。100% 下每个文档单位对应 1 DIP。压感测试笔的线宽为 0.6 + 12 × p，p 为按设备逻辑范围归一化后限制到 0 至 1 的压力。仅笔宽计算限幅。无有效压感时使用 1.89 文档单位的固定宽度。
 

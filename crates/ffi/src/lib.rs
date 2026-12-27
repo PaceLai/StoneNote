@@ -5,9 +5,10 @@ use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
 };
-use stonenote_core::{Canvas, Point, width};
-use stonenote_input_win::{Area, Event, Input, Mapping, Sample, Wake, hz, now};
-use stonenote_render::Renderer;
+use stonenote_core::{Canvas, Point};
+use stonenote_ink::Pipeline;
+use stonenote_platform_win::dx12::Renderer;
+use stonenote_platform_win::input::{Area, Event, Input, Mapping, Sample, Wake, hz, now};
 
 fn ms(t: u64, from: u64) -> f64 {
     (t as f64 - from as f64) * 1000. / hz() as f64
@@ -51,7 +52,7 @@ impl Pressure {
             self.extrema = Some((low.min(raw), high.max(raw)));
         }
     }
-    fn summary(&self) -> String {
+    fn summary(&self, pipeline: Pipeline) -> String {
         if self.stroke == 0 {
             return "压感测试笔    等待落笔".into();
         }
@@ -59,9 +60,12 @@ impl Pressure {
             Some((raw, (min, max), p)) => format!(
                 "最近落墨    HID {raw}    ({min}–{max})\n压感    {:.2}%    笔宽    {:.3}",
                 p * 100.0,
-                width(Some(p))
+                pipeline.width(Some(p))
             ),
-            None => format!("最近落墨    无有效压感    固定笔宽 {:.2}", width(None)),
+            None => format!(
+                "最近落墨    无有效压感    固定笔宽 {:.2}",
+                pipeline.width(None)
+            ),
         };
         if let Some((low, high)) = self.extrema {
             result.push_str(&format!("\n本笔原始范围    {low}–{high}"));
@@ -293,7 +297,7 @@ impl Session {
             "{}  ·  DX12\nPointer Raw  ·  线程 {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n读取错误    {}\n{}",
             self.gpu.adapter,
             m.thread,
-            m.pressure.summary(),
+            m.pressure.summary(self.gpu.scene.ink),
             m.rate(),
             m.fps(),
             m.callbacks,
@@ -309,9 +313,9 @@ impl Session {
             m.age.quantiles(),
             m.frames.quantiles(),
             m.peak,
-            self.gpu.visible,
+            self.gpu.scene.visible,
             self.canvas.strokes.len(),
-            self.gpu.updated,
+            self.gpu.scene.updated,
             m.errors,
             m.last_error
         )
@@ -426,13 +430,13 @@ mod tests {
             p.push(1, Some((raw, (0, 8191), raw as f64 / 8191.0)));
         }
         assert_eq!(p.extrema, Some((100, 8000)));
-        assert!(p.summary().contains("HID 200"));
+        assert!(p.summary(Pipeline::default()).contains("HID 200"));
         p.push(2, Some((4096, (1, 8191), 0.5)));
         assert_eq!(p.extrema, Some((4096, 4096)));
-        assert!(p.summary().contains("6.600"));
+        assert!(p.summary(Pipeline::default()).contains("6.600"));
         p.push(3, None);
         assert_eq!(p.extrema, None);
-        assert!(p.summary().contains("1.89"));
+        assert!(p.summary(Pipeline::default()).contains("1.89"));
     }
     #[test]
     fn nearest_rank() {

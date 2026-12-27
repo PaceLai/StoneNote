@@ -1,8 +1,0 @@
-[package]
-name = "stonenote-input-win"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-stonenote-core.workspace = true
-windows.workspace = true

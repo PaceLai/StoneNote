@@ -31,7 +31,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         queue = DispatcherQueue;
-        Title = "StoneNote  ·  0.0.2  ·  压感测试";
+        Title = "StoneNote  ·  0.0.3  ·  压感测试";
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
