@@ -1,0 +1,188 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
+using Windows.System;
+using WinRT;
+using static StoneNote.Native;
+
+namespace StoneNote;
+
+public sealed partial class MainWindow : Window
+{
+    private static readonly Wake Signal = OnInput;
+    private static volatile MainWindow? active;
+    private readonly DispatcherQueue queue;
+    private readonly DispatcherTimer statsTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer confirmTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private readonly DispatcherTimer retry = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly ushort[] text = new ushort[2048];
+    private nint session;
+    private int queued;
+    private bool closed, failed, busy;
+    private Layout layout;
+    private double lastZoom;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        queue = DispatcherQueue;
+        Title = "StoneNote  ·  0.0.2  ·  压感测试";
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
+        Host.SizeChanged += (_, _) => UpdateLayout();
+        Host.PointerWheelChanged += (_, args) =>
+        {
+            // Only for wheel messages routed to XAML. The input HWND consumes
+            // the messages it receives directly, without forwarding them here.
+            var point = args.GetCurrentPoint(Host);
+            if (point.Properties.IsHorizontalMouseWheel) return;
+            Tick(Command.Wheel, point.Position, point.Properties.MouseWheelDelta / 120.0);
+            args.Handled = true;
+        };
+        Root.SizeChanged += (_, _) => Hint.Visibility = Root.ActualWidth > 740 ? Visibility.Visible : Visibility.Collapsed;
+        Host.Loaded += (_, _) =>
+        {
+            Root.XamlRoot.Changed += (_, _) => UpdateLayout();
+            UpdateLayout();
+        };
+        statsTimer.Tick += (_, _) => RefreshStats();
+        retry.Tick += (_, _) => { retry.Stop(); Tick(); };
+        confirmTimer.Tick += (_, _) => Disarm();
+        Activated += (_, e) =>
+        {
+            if (session != 0)
+                Tick(e.WindowActivationState == WindowActivationState.Deactivated ? Command.Cancel : Command.Redraw);
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            active = null;
+            statsTimer.Stop();
+            retry.Stop();
+            confirmTimer.Stop();
+            if (session != 0) sn_close(session);
+            session = 0;
+        };
+        Shortcut(VirtualKey.F12, () => ToggleStats(this, null!));
+        Shortcut(VirtualKey.F11, () => AppWindow.SetPresenter(AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
+            ? AppWindowPresenterKind.Default : AppWindowPresenterKind.FullScreen));
+        Shortcut(VirtualKey.Number0, () => Tick(Command.Reset), true);
+        Shortcut(VirtualKey.NumberPad0, () => Tick(Command.Reset), true);
+        foreach (var key in new[]{VirtualKey.Add, (VirtualKey)187})
+            Shortcut(key, () => Tick(Command.ZoomIn), true);
+        foreach (var key in new[]{VirtualKey.Subtract, (VirtualKey)189})
+            Shortcut(key, () => Tick(Command.ZoomOut), true);
+    }
+
+    private void Shortcut(VirtualKey key, Action action, bool ctrl = false)
+    {
+        var shortcut = new KeyboardAccelerator { Key = key, Modifiers = ctrl ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None };
+        shortcut.Invoked += (_, args) => { args.Handled = true; action(); };
+        Root.KeyboardAccelerators.Add(shortcut);
+    }
+
+    private static void OnInput()
+    {
+        // Called from the native message pump. Never access XAML or wait here.
+        var w = active;
+        if (w == null || Interlocked.Exchange(ref w.queued, 1) != 0) return;
+        try
+        {
+            if (w.queue.TryEnqueue(() => { Interlocked.Exchange(ref w.queued, 0); w.Tick(); })) return;
+        }
+        catch (COMException) { }
+        Interlocked.Exchange(ref w.queued, 0);
+    }
+
+    private void UpdateLayout()
+    {
+        if (closed || failed || !Host.IsLoaded || Host.XamlRoot == null || Host.ActualWidth < 1 || Host.ActualHeight < 1) return;
+        var scale = Host.XamlRoot.RasterizationScale;
+        Point p = Host.TransformToVisual(Root).TransformPoint(new Point(0, 0));
+        int Px(double v) => (int)Math.Round(v * scale);
+        var next = new Layout { X = Px(p.X), Y = Px(p.Y), Width = Px(Host.ActualWidth), Height = Px(Host.ActualHeight), Scale = scale };
+        if (next.Equals(layout) && session != 0) return;
+        layout = next;
+        if (session == 0)
+        {
+            try
+            {
+                var guid = new Guid("63aad0b8-7c24-40ff-85a8-640d944cc325");
+                var panel = ((IWinRTObject)Panel).NativeObject.ThisPtr;
+                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(panel, in guid, out nint native));
+                try
+                {
+                    active = this;
+                    session = sn_open(WinRT.Interop.WindowNative.GetWindowHandle(this), native, in layout, Signal, text);
+                }
+                finally { Marshal.Release(native); }
+                if (session == 0) { Fail(Message()); return; }
+            }
+            catch (Exception ex) { Fail(ex.Message); return; }
+        }
+        Tick(Command.Redraw);
+    }
+
+    private string Message() => MemoryMarshal.Cast<ushort, char>(text.AsSpan(0, Array.IndexOf(text, (ushort)0))).ToString();
+    private void Fail(string error)
+    {
+        failed = true;
+        Warning.Text = "画布启动或渲染失败  ·  " + error;
+        Notice.Visibility = Visibility.Visible;
+    }
+    private void Tick(Command command = Command.Frame, Point anchor = default, double steps = 0)
+    {
+        if (closed || failed || busy || session == 0) return;
+        busy = true;
+        try
+        {
+            text[0] = 0;
+            int result = sn_tick(session, command, in layout, anchor.X, anchor.Y, steps, out double zoom, text);
+            if (result < 0) { Fail(Message()); return; }
+            if (result > 0 && !retry.IsEnabled) retry.Start();
+            if (zoom != lastZoom) { ZoomLabel.Text = $"{zoom * 100:0}%"; lastZoom = zoom; }
+            if (text[0] != 0 && Notice.Visibility != Visibility.Visible)
+            {
+                Warning.Text = "笔输入异常  ·  " + Message();
+                Notice.Visibility = Visibility.Visible;
+            }
+            if (command == Command.Clear) Notice.Visibility = Visibility.Collapsed;
+        }
+        finally { busy = false; }
+    }
+
+    private void RefreshStats()
+    {
+        if (session == 0 || closed || failed) return;
+        sn_stats(session, text);
+        Stats.Text = Message();
+    }
+    private void ToggleStats(object sender, RoutedEventArgs args)
+    {
+        if (Diagnostics.Visibility == Visibility.Visible)
+        {
+            statsTimer.Stop();
+            Diagnostics.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            Diagnostics.Visibility = Visibility.Visible;
+            RefreshStats();
+            statsTimer.Start();
+        }
+    }
+    private void ZoomOut(object sender, RoutedEventArgs args) => Tick(Command.ZoomOut);
+    private void ZoomIn(object sender, RoutedEventArgs args) => Tick(Command.ZoomIn);
+    private void ResetZoom(object sender, RoutedEventArgs args) => Tick(Command.Reset);
+    private void Disarm() { confirmTimer.Stop(); ClearLabel.Text = "清空"; }
+    private void ClearClick(object sender, RoutedEventArgs args)
+    {
+        if (confirmTimer.IsEnabled) { Disarm(); Tick(Command.Clear); }
+        else { ClearLabel.Text = "确认清空"; confirmTimer.Start(); }
+    }
+}
+

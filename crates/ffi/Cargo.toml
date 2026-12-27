@@ -1,0 +1,10 @@
+[package]
+name = "stonenote-ffi"
+version.workspace = true
+edition.workspace = true
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+stonenote-core.workspace = true
+stonenote-render = { path = "../render" }
+stonenote-input-win = { path = "../input-win" }

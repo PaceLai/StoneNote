@@ -1,0 +1,300 @@
+mod pen;
+pub use pen::{Mapping, Sample};
+use std::{
+    cell::{Cell, RefCell},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+};
+use stonenote_core::Point;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::{ClientToScreen, ScreenToClient},
+        System::{Performance::*, Threading::GetCurrentThreadId},
+        UI::{
+            HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+pub fn now() -> u64 {
+    let mut n = 0;
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut n);
+    }
+    n as u64
+}
+pub fn hz() -> u64 {
+    static F: OnceLock<u64> = OnceLock::new();
+    *F.get_or_init(|| {
+        let mut n = 0;
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut n);
+        }
+        n as u64
+    })
+}
+fn dpi(h: HWND) -> f64 {
+    match unsafe { GetDpiForWindow(h) } {
+        0 => 1.,
+        n => n as f64 / 96.,
+    }
+}
+fn space() -> bool {
+    unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 }
+}
+pub enum Event {
+    Pen(Vec<Sample>, bool),
+    Mouse(Point, bool, bool),
+    Wheel(Point, f64),
+    Cancel,
+    Error(String),
+    Ready(u32),
+}
+pub struct Packet {
+    pub recv: u64,
+    pub publish: u64,
+    pub event: Event,
+}
+pub type Wake = extern "system" fn();
+struct Sink {
+    tx: Sender<Packet>,
+    wake: Wake,
+    drag: Cell<Option<bool>>,
+}
+impl Sink {
+    fn send(&self, t: u64, event: Event) {
+        if self
+            .tx
+            .send(Packet {
+                recv: t,
+                publish: now(),
+                event,
+            })
+            .is_ok()
+        {
+            (self.wake)()
+        }
+    }
+}
+thread_local! {static LOCAL:RefCell<Option<Sink>>=const{RefCell::new(None)};}
+fn emit(t: u64, event: Event) {
+    LOCAL.with_borrow(|s| {
+        if let Some(s) = s {
+            s.send(t, event)
+        }
+    })
+}
+const LAYOUT: u32 = WM_APP + 103;
+const STOP: u32 = WM_APP + 104;
+const SUBCLASS: usize = 0x534e02;
+unsafe extern "system" fn proc(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let t = now();
+    match msg {
+        WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+        WM_SETCURSOR => unsafe {
+            if let Ok(cursor) = LoadCursorW(None, if space() { IDC_HAND } else { IDC_CROSS }) {
+                SetCursor(Some(cursor));
+            }
+            return LRESULT(1);
+        },
+        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+            match pen::read(h, w.0 as u16 as u32) {
+                Ok(rows) if !rows.is_empty() => emit(t, Event::Pen(rows, space())),
+                Err(e) => emit(t, Event::Error(e)),
+                _ => return unsafe { DefSubclassProc(h, msg, w, l) },
+            }
+            return LRESULT(0);
+        }
+        WM_CANCELMODE | WM_POINTERCAPTURECHANGED | WM_CAPTURECHANGED => {
+            LOCAL.with_borrow(|s| {
+                if let Some(s) = s {
+                    s.drag.set(None)
+                }
+            });
+            emit(t, Event::Cancel);
+        }
+        WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP
+        | WM_MOUSEMOVE => {
+            // Ignore mouse events promoted by the pen/touch stack.
+            if unsafe { GetMessageExtraInfo().0 as u32 } & 0xffffff00 == 0xff515700 {
+                return LRESULT(0);
+            }
+            let mut pt = POINT {
+                x: l.0 as i16 as i32,
+                y: (l.0 >> 16) as i16 as i32,
+            };
+            let d = dpi(h);
+            if msg == WM_MOUSEWHEEL {
+                unsafe {
+                    let _ = ScreenToClient(h, &mut pt);
+                }
+                emit(
+                    t,
+                    Event::Wheel(
+                        [pt.x as f64 / d, pt.y as f64 / d],
+                        (w.0 >> 16) as i16 as f64 / 120.,
+                    ),
+                );
+                return LRESULT(0);
+            }
+            let pos = [pt.x as f64 / d, pt.y as f64 / d];
+            let down = matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN);
+            let up = matches!(msg, WM_LBUTTONUP | WM_MBUTTONUP);
+            if down {
+                unsafe {
+                    let _ = SetCapture(h);
+                }
+            }
+            LOCAL.with_borrow(|s| {
+                if let Some(s) = s {
+                    if down {
+                        s.drag.set(Some(msg == WM_MBUTTONDOWN || space()))
+                    }
+                    if let Some(pan) = s.drag.get() {
+                        s.send(t, Event::Mouse(pos, pan, up))
+                    }
+                    if up {
+                        s.drag.set(None)
+                    }
+                }
+            });
+            if up {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCDESTROY => unsafe { PostQuitMessage(0) },
+        _ => (),
+    }
+    unsafe { DefSubclassProc(h, msg, w, l) }
+}
+pub type Area = [i32; 4];
+fn place(h: HWND, [x, y, w, hg]: Area) -> windows::core::Result<()> {
+    unsafe {
+        SetWindowPos(
+            h,
+            Some(HWND_TOP),
+            x,
+            y,
+            w,
+            hg,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        )
+    }
+}
+fn run(parent: usize, area: Area, layouts: Receiver<Area>) -> windows::core::Result<()> {
+    // A child tracks the host's position and clipping, including minimization.
+    // Never block the XAML thread waiting for cross-thread child creation/teardown.
+    unsafe {
+        let h = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("StoneNote Ink"),
+            WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(0x100),
+            0,
+            0,
+            1,
+            1,
+            Some(HWND(parent as *mut _)),
+            None,
+            None,
+            None,
+        )?;
+        struct Guard(HWND);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let _guard = Guard(h);
+        SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA)?;
+        SetWindowSubclass(h, Some(proc), SUBCLASS, 0).ok()?;
+        place(h, area)?;
+        emit(now(), Event::Ready(GetCurrentThreadId()));
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            match msg.message {
+                STOP => break,
+                LAYOUT => {
+                    if let Some(area) = layouts.try_iter().last() {
+                        place(h, area)?
+                    }
+                }
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        let _ = RemoveWindowSubclass(h, Some(proc), SUBCLASS);
+        Ok(())
+    }
+}
+pub struct Input {
+    pub rx: Receiver<Packet>,
+    layout: Sender<Area>,
+    tid: u32,
+}
+impl Input {
+    pub fn start(parent: usize, area: Area, wake: Wake) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let (layout, layouts) = mpsc::channel();
+        let (ready, wait) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("StoneNote Pointer Raw".into())
+            .spawn(move || {
+                LOCAL.set(Some(Sink {
+                    tx,
+                    wake,
+                    drag: Cell::new(None),
+                }));
+                // Only wait for the message queue, before touching the host HWND.
+                unsafe {
+                    let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+                    if ready.send(GetCurrentThreadId()).is_err() {
+                        return;
+                    }
+                }
+                if let Err(e) = run(parent, area, layouts) {
+                    emit(now(), Event::Error(format!("输入窗口 {e}")))
+                }
+                LOCAL.take();
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            rx,
+            layout,
+            tid: wait.recv().map_err(|e| e.to_string())?,
+        })
+    }
+    pub fn resize(&self, area: Area) {
+        if self.layout.send(area).is_ok() {
+            unsafe {
+                let _ = PostThreadMessageW(self.tid, LAYOUT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.tid, STOP, WPARAM(0), LPARAM(0));
+        }
+    }
+}
