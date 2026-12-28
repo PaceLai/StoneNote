@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
             // Only for wheel messages routed to XAML. The input HWND consumes
             // the messages it receives directly, without forwarding them here.
             var point = args.GetCurrentPoint(Host);
-            if (point.Properties.IsHorizontalMouseWheel) return;
+            if (dialogOpen || point.Properties.IsHorizontalMouseWheel) return;
             Tick(Command.Wheel, point.Position.X, point.Position.Y, point.Properties.MouseWheelDelta / 120.0);
             args.Handled = true;
         };
@@ -115,6 +115,7 @@ public sealed partial class MainWindow : Window
         var shortcut = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         shortcut.Invoked += (_, args) =>
         {
+            if (dialogOpen) return;
             // Preserve text editing in the picker and page fields. Function
             // keys remain available even while the page number has focus.
             if (key != VirtualKey.S && key != VirtualKey.O && (key == VirtualKey.B || key == VirtualKey.E || ctrl) &&
@@ -287,4 +288,3 @@ public sealed partial class MainWindow : Window
         else { Disarm(); ClearLabel.Text = paged ? "确认清页" : "确认清空"; confirmTimer.Start(); }
     }
 }
-

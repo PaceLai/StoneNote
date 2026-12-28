@@ -177,6 +177,7 @@ fn switch_canvas(
 
 struct Session {
     input: Input,
+    input_suspended: bool,
     gpu: Renderer,
     canvas: Canvas,
     other: Option<Canvas>,
@@ -202,6 +203,11 @@ impl Session {
         let mut latest = None;
         while let Ok(p) = self.input.rx.try_recv() {
             let take = now();
+            // Showing/hiding the input HWND is asynchronous. Discard stale
+            // pointer packets during a modal prompt, but keep driver errors.
+            if self.input_suspended && !matches!(p.event, Event::Error(_) | Event::Ready(_)) {
+                continue;
+            }
             match p.event {
                 Event::Pen(rows, pan) => {
                     batches += 1;
@@ -299,7 +305,9 @@ impl Session {
             m.age.add(ms(now(), q))
         }
         if resized {
-            self.input.resize(area);
+            if !self.input_suspended {
+                self.input.set_area(Some(area));
+            }
             self.gpu.resize(area[2] as u32, area[3] as u32);
             self.area = area;
             self.dpi = dpi;
@@ -493,6 +501,7 @@ extern "C" fn sn_open(
         files::configure_clock(&mut canvas);
         Ok(Box::into_raw(Box::new(Session {
             input,
+            input_suspended: false,
             gpu,
             area,
             dpi: l.dpi,
@@ -533,6 +542,11 @@ extern "C" fn sn_stats(s: &Session, out: *mut u16) {
         output(out, &s.info());
         Ok(())
     })
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_suspend_input(s: &mut Session, suspended: i32) {
+    s.input_suspended = suspended != 0;
+    s.input.set_area((!s.input_suspended).then_some(s.area));
 }
 #[unsafe(no_mangle)]
 extern "C" fn sn_close(s: *mut Session) {

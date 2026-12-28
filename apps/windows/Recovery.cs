@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using static StoneNote.Native;
 
 namespace StoneNote;
@@ -102,9 +103,10 @@ public sealed partial class MainWindow
         if (!closed) RecoveryWarning(failure);
     }
 
-    private Choice AskRecovery(int slot, DateTime when) => (Choice)MessageBox(Owner,
-        $"发现未正常关闭的{Kind(slot)}（{when:yyyy-MM-dd HH:mm:ss}）。是否恢复为未命名副本？\n" +
-        "选择“否”将删除这份恢复记录，选择“取消”可保留到下次启动。", "StoneNote · 恢复文档", 0x23);
+    private Task<ContentDialogResult> AskRecovery(int slot, DateTime when) =>
+        ShowFileDialog($"要恢复{Kind(slot)}吗？",
+            $"上次未正常关闭，最后记录时间为 {when:yyyy-MM-dd HH:mm:ss}。\n恢复会打开未命名副本，稍后处理可将记录保留到下次启动。",
+            "恢复", "删除记录", "稍后处理");
 
     private async Task OfferRecovery()
     {
@@ -127,15 +129,14 @@ public sealed partial class MainWindow
             {
                 file.Refresh();
                 if (!file.Exists) continue;
-                var choice = AskRecovery(slot, file.LastWriteTime);
-                if (choice == Choice.Discard) { file.Delete(); continue; }
+                var choice = await AskRecovery(slot, file.LastWriteTime);
+                if (choice == ContentDialogResult.Secondary) { file.Delete(); continue; }
                 handled[slot] = true;
-                if (choice != Choice.Save) continue;
+                if (choice != ContentDialogResult.Primary) continue;
                 try { await RecoverSlot(slot, file.FullName); }
                 catch (Exception e)
                 {
-                    if (!closed) MessageBox(Owner, $"恢复记录已保留。\n{e.Message}\n{file.FullName}",
-                        "StoneNote · 无法恢复", 0x10);
+                    if (!closed) await ShowFileDialog("无法恢复文档", $"恢复记录已保留。\n{e.Message}\n{file.FullName}");
                 }
             }
         }
@@ -163,7 +164,7 @@ public sealed partial class MainWindow
             hasLog[slot] = true;
             ShowInstalled(slot, null);
             if (torn != 0)
-                MessageBox(Owner, "末尾记录不完整，已恢复到最后一次完整写入。", "StoneNote · 文档已恢复", 0x40);
+                await ShowFileDialog("文档已恢复", "末尾记录不完整，已恢复到最后一次完整写入。");
         }
         finally { sn_release_file(incoming); }
     }

@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 using Windows.System;
 using static StoneNote.Native;
@@ -15,7 +17,7 @@ public sealed partial class MainWindow
     private const string Extension = ".stonenote";
     private readonly string?[] paths = new string?[2];
     private int CurrentSlot => paged ? 1 : 0;
-    private bool fileBusy, closePending, allowClose;
+    private bool fileBusy, closePending, allowClose, dialogOpen;
     private (int Slot, string? Path, bool Modified)? displayedFile;
 
     private void SetupFiles()
@@ -47,14 +49,46 @@ public sealed partial class MainWindow
     private void SaveClick(object sender, RoutedEventArgs args) => SaveFile(false);
     private void SaveAsClick(object sender, RoutedEventArgs args) => SaveFile(true);
 
-    // An owned native modal dialog also blocks the independent ink HWND.
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int MessageBox(nint owner, string message, string title, uint flags);
-    private nint Owner => WinRT.Interop.WindowNative.GetWindowHandle(this);
-    private enum Choice { Cancel = 2, Save = 6, Discard = 7 }
-    private Choice Ask(int slot, string action) => (Choice)MessageBox(Owner,
-        $"{action}前，是否保存{Kind(slot)}「{NameOf(slot)}」的更改？\n选择“否”将放弃未保存的修改。",
-        "StoneNote", 0x23); // MB_YESNOCANCEL | MB_ICONQUESTION
+    private Task<ContentDialogResult> Ask(int slot, string action) =>
+        ShowFileDialog("要保存更改吗？",
+            $"{action}后，{Kind(slot)}「{NameOf(slot)}」中未保存的更改将丢失。",
+            "保存", "不保存");
+
+    private async Task<ContentDialogResult> ShowFileDialog(string title, string message,
+        string primary = "", string secondary = "", string close = "取消")
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = primary,
+            SecondaryButtonText = secondary,
+            CloseButtonText = primary.Length == 0 ? "确定" : close,
+            DefaultButton = primary.Length == 0 ? ContentDialogButton.Close : ContentDialogButton.Primary
+        };
+        dialog.Resources["AccentButtonBackground"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 21, 95, 84));
+        dialog.Resources["AccentButtonBackgroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 27, 112, 99));
+        dialog.Resources["AccentButtonBackgroundPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 15, 76, 67));
+
+        // The ink HWND sits above XAML and otherwise captures dialog clicks.
+        dialogOpen = true;
+        try
+        {
+            sn_suspend_input(session, 1);
+            Tick(Command.Cancel);
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            dialogOpen = false;
+            if (!closed)
+            {
+                sn_suspend_input(session, 0);
+                Root.Focus(FocusState.Programmatic);
+            }
+        }
+    }
 
     private static string ErrorText(ushort[] error) =>
         MemoryMarshal.Cast<ushort, char>(error.AsSpan(0, Array.IndexOf(error, (ushort)0))).ToString();
@@ -76,7 +110,16 @@ public sealed partial class MainWindow
         catch (Exception e)
         {
             closePending = false;
-            if (!closed) MessageBox(Owner, e.Message, "StoneNote · 文件操作失败", 0x10);
+            if (!closed)
+            {
+                try { await ShowFileDialog("文件操作失败", e.Message); }
+                catch (Exception)
+                {
+                    // A disconnected XamlRoot cannot host another dialog.
+                    Warning.Text = "文件操作失败  ·  " + e.Message;
+                    Notice.Visibility = Visibility.Visible;
+                }
+            }
         }
         finally
         {
@@ -175,13 +218,13 @@ public sealed partial class MainWindow
                     throw new IOException("此路径已绑定到另一种文档，请先将另一份文档另存为。");
                 if (Modified(slot))
                 {
-                    var choice = Ask(slot, "打开文件");
-                    if (choice == Choice.Save)
+                    var choice = await Ask(slot, "打开文件");
+                    if (choice == ContentDialogResult.Primary)
                     {
                         if (!await SaveSlot(slot)) return;
                         continue;
                     }
-                    if (choice != Choice.Discard) return;
+                    if (choice != ContentDialogResult.Secondary) return;
                 }
                 if (sn_install(session, incoming, error) < 0) throw new IOException(ErrorText(error));
                 RetireLog(slot);
@@ -206,6 +249,7 @@ public sealed partial class MainWindow
     {
         if (allowClose || closed || session == 0) return;
         args.Cancel = true;
+        if (dialogOpen) return;
         if (fileBusy) { closePending = true; return; }
         queue.TryEnqueue(RequestClose);
     }
@@ -224,9 +268,9 @@ public sealed partial class MainWindow
             {
                 var info = FileInfoFor(slot);
                 if (info.Modified == 0 || info.Equals(discarded[slot])) continue;
-                var choice = Ask(slot, "关闭窗口");
-                if (choice == Choice.Save) { save = slot; break; }
-                if (choice != Choice.Discard) return;
+                var choice = await Ask(slot, "关闭窗口");
+                if (choice == ContentDialogResult.Primary) { save = slot; break; }
+                if (choice != ContentDialogResult.Secondary) return;
                 discarded[slot] = info;
             }
             if (save == null)
@@ -234,7 +278,7 @@ public sealed partial class MainWindow
                 var first = RetireLog(0);
                 var second = RetireLog(1);
                 if ((first ?? second) is string warning)
-                    MessageBox(Owner, warning, "StoneNote · 恢复文件", 0x30);
+                    await ShowFileDialog("无法清理恢复记录", warning);
                 allowClose = true;
                 Close();
                 return;

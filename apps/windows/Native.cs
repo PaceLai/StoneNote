@@ -46,6 +46,8 @@ internal static class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_stats(nint session, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void sn_suspend_input(nint session, int suspended);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_close(nint session);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]

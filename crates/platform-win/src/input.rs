@@ -228,7 +228,7 @@ fn place(h: HWND, [x, y, w, hg]: Area) -> windows::core::Result<()> {
         )
     }
 }
-fn run(parent: usize, area: Area, layouts: Receiver<Area>) -> windows::core::Result<()> {
+fn run(parent: usize, area: Area, layouts: Receiver<Option<Area>>) -> windows::core::Result<()> {
     // A child tracks the host's position and clipping, including minimization.
     // Never block the XAML thread waiting for cross-thread child creation/teardown.
     unsafe {
@@ -276,8 +276,21 @@ fn run(parent: usize, area: Area, layouts: Receiver<Area>) -> windows::core::Res
                     }
                 }
                 LAYOUT => {
-                    if let Some(area) = layouts.try_iter().last() {
-                        place(h, area)?
+                    match layouts.try_iter().last() {
+                        Some(Some(area)) => place(h, area)?,
+                        Some(None) => {
+                            // Let the XAML modal layer receive pointer hits.
+                            LOCAL.with_borrow(|s| {
+                                if let Some(sink) = s {
+                                    sink.drag.set(None);
+                                }
+                            });
+                            if GetCapture() == h {
+                                let _ = ReleaseCapture();
+                            }
+                            let _ = ShowWindow(h, SW_HIDE);
+                        }
+                        None => {}
                     }
                 }
                 _ => {
@@ -292,7 +305,7 @@ fn run(parent: usize, area: Area, layouts: Receiver<Area>) -> windows::core::Res
 }
 pub struct Input {
     pub rx: Receiver<Packet>,
-    layout: Sender<Area>,
+    layout: Sender<Option<Area>>,
     tid: u32,
 }
 impl Input {
@@ -332,7 +345,7 @@ impl Input {
             let _ = PostThreadMessageW(self.tid, PREVIEW, WPARAM(enabled as usize), LPARAM(0));
         }
     }
-    pub fn resize(&self, area: Area) {
+    pub fn set_area(&self, area: Option<Area>) {
         if self.layout.send(area).is_ok() {
             unsafe {
                 let _ = PostThreadMessageW(self.tid, LAYOUT, WPARAM(0), LPARAM(0));
