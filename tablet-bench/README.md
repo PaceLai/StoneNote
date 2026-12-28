@@ -1,20 +1,21 @@
 # Tablet Bench
 
-Windows x64 独立数位板测试工具。可以直接打开 `target/release/tablet-bench.exe`。从源码运行需要 Rust MSVC 工具链和 Windows SDK。
+Windows x64 独立数位板测试工具。用于检查设备采样、坐标精度和输入线程。导出的 CSV 记录设备事件，无法替代 StoneNote 可编辑文档。主程序使用 Pointer Raw 和独立输入线程，见[输入决策](../docs/technical-design.md#windows-笔输入决策)。
+
+在 `tablet-bench` 目录使用 Rust MSVC 工具链和 Windows SDK。第一条命令运行常规测试，第二条构建并启动工具。编译后可直接打开 `target/release/tablet-bench.exe`。
 
 ```powershell
-cargo run --release
-cargo test --release
-cargo test --release wintab_driver -- --ignored --nocapture
+cargo test --release --locked
+cargo run --release --locked
 ```
 
-最后一项需要连接支持 Wintab 的设备。程序从系统目录动态加载 Wintab32.dll。Pointer 和 Pointer Raw 需要驱动提供 Windows 笔输入，必要时在 Wacom 设置中启用 Windows Ink。
+Pointer 和 Pointer Raw 需要驱动提供 Windows 笔输入，必要时在 Wacom 设置中启用 Windows Ink。连接支持 Wintab 的设备后，可用 `cargo test --release --locked wintab_driver -- --ignored --nocapture` 单独检查驱动。程序从系统目录动态加载 Wintab32.dll。
 
 ## 坐标映射实验
 
-v0.2.0 默认打开「坐标映射」。普通模式开始采集，画 5 秒大 8 字。抬笔悬停按 **4**，用平时的方式开启精确模式，再按 **2** 画 5 秒。悬停按 **4**，关闭精确模式，按 **1** 再画 5 秒。按 **Esc** 保存。数字键只做标记，驱动模式仍由你切换。
+默认打开「坐标映射」。普通模式开始采集，画 5 秒大 8 字。抬笔悬停按 **4**，用平时的方式开启精确模式，再按 **2** 画 5 秒。悬停按 **4**，关闭精确模式，按 **1** 再画 5 秒。按 **Esc** 保存。数字键只做标记，驱动模式仍由你切换。
 
-程序将结果保存到 exe 旁的 `mapping-results`，按每次采集新建目录。详见[坐标映射实验步骤和判断方法](experiment-mapping.md)。下方的 A–D 线程实验使用独立的分组与保存目录。
+程序将结果保存到 exe 旁的 `mapping-results`，按每次采集新建目录。详见[坐标映射实验步骤和判断方法](experiment-mapping.md)。[普通与精确模式实测](experiment-mapping.md#wacom-普通与精确模式实测)记录了设备范围和结论边界。下方的 A–D 线程实验使用独立的分组与保存目录。
 
 ## Pointer Raw 实验
 
@@ -29,7 +30,7 @@ v0.2.0 默认打开「坐标映射」。普通模式开始采集，画 5 秒大 
 
 四组使用相同的原生输入窗口，仅覆盖白色画布。所有组在窗口所属线程读取历史点及 HID。B、D 在状态切换或必要的 UI 唤醒时才排空记录队列，因此其队列等待不能用来代表渲染性能。接收线程仍处理每条笔消息。实验采用预分配记录数组、动态增长的消息通道，没有固定容量截断。
 
-有效测试自动进入下一项。正式区间只要出现悬停、设备或指针变化、缺失高精度时钟、时钟回退、批次结构不完整等情况，或接触间隔总时长不足 19 秒，就标记重测。中断、读取错误及无效记录也保存，只要收到过批次。主界面按本次打开程序期间同轮、同帧率设置的最新有效结果计算配对差值。正值表示 C 相对 A 改善。关闭后表格清空，文件保留。第二阶段仅对 A、C 切换 60 / 120 FPS 定时重绘目标，实际值看 fps，不能假设严格限帧。
+有效测试自动进入下一项。正式区间只要出现悬停、设备或指针变化、缺失高精度时钟、时钟回退、批次结构不完整等情况，或接触间隔总时长不足 19 秒，就标记重测。中断、读取错误及无效记录也保存，只要收到过批次。主界面按本次打开程序期间同轮、同帧率设置的最新有效结果计算配对差值。正值表示 C 相对 A 改善。关闭后表格清空，文件保留。[刷新频率补充实验](experiment-pointer-raw.md#补充实验--ui-刷新频率)仅对 A、C 切换 60 / 120 FPS 定时重绘目标，按实测帧率分析。
 
 ### 自动导出
 
@@ -44,12 +45,12 @@ v0.2.0 默认打开「坐标映射」。普通模式开始采集，画 5 秒大 
 
 ### 实验自测
 
-普通测试使用 cargo test --release。以下两项分别打开窗口验证四组实际线程、命中与绘制回调，以及对项目此前录制的特定 2041 点基线文件做回放。回放不生成正式实验成绩。
+以下测试需单独运行。`four_live_windows` 会打开窗口，验证四组的实际线程、命中与绘制回调。`replay_baseline` 依赖指定的 2,041 点本机 CSV，未随仓库提供。回放不生成正式实验成绩。
 
 ```powershell
-cargo test --release four_live_windows -- --ignored --nocapture
+cargo test --release --locked four_live_windows -- --ignored --nocapture
 $env:BENCH_REPLAY = (Resolve-Path tablet-PointerRaw-1798336495518.csv).Path
-cargo test --release replay_baseline -- --ignored --nocapture
+cargo test --release --locked replay_baseline -- --ignored --nocapture
 ```
 
 ## 自由测试
@@ -68,5 +69,3 @@ cargo test --release replay_baseline -- --ignored --nocapture
 - Wintab 的 x、y 来自按输入范围设置输出的上下文，pressure 是包内法向压力，serial 用于统计前向序号缺口。Pointer 的 x、y 为原始 HIMETRIC，pressure 是 Windows 0–1024 值。frame_id 不作为设备包序号。Pointer Raw 的 x、y、pressure 来自 HID 属性，pointer_pressure 另存标准接口字段，是否有效参见 pen_mask。缺失值为空。
 - hid_properties 按驱动顺序保存全部返回属性，单项格式为 `用法页.用法ID=值,逻辑下限,逻辑上限,物理下限,物理上限,单位,单位指数|`，页和 ID 用十六进制。history_index 为 API 返回的历史索引，0 对应当前点。
 - 压感和坐标步长取不同观测值差的最大公约数。不同值数仅表示本轮覆盖的取值数量。驱动可能放大数值，逻辑范围不能单独证明硬件位深。「同像素坐标变化」统计连续接触时落在同一预览像素、原始坐标却变化的次数，受显示映射影响。
-
-

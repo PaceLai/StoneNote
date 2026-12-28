@@ -19,6 +19,9 @@
             <RowDefinition Height="56"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <Grid Padding="16,0" BorderBrush="#DFE4E5" BorderThickness="0,0,0,1" ColumnSpacing="12">
@@ -28,6 +31,9 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                <Button x:Name="FileButton" Click="ToggleFiles" ToolTipService.ToolTip="文件" AutomationProperties.Name="文件">
+                    <FontIcon Glyph="&#xE700;" FontSize="16" Foreground="#155F54"/>
+                </Button>
                 <Button x:Name="PenButton" Click="PenClick" ToolTipService.ToolTip="手写笔  B" AutomationProperties.Name="手写笔" Background="#DEEEEA">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xED63;" FontSize="16" Foreground="#155F54"/>
@@ -73,6 +79,9 @@
                            Text="空格 + 拖动平移     Ctrl + 加减键缩放"/>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                <Button x:Name="PageModeButton" Click="PageModeClick" AutomationProperties.Name="切换分页文档和无限画布" ToolTipService.ToolTip="切换到分页试写  F7">
+                    <FontIcon Glyph="&#xE8A5;" FontSize="16" Foreground="#155F54"/>
+                </Button>
                 <Button x:Name="UndoButton" Click="UndoClick" IsEnabled="False" AutomationProperties.Name="撤销" ToolTipService.ToolTip="撤销  Ctrl + Z">
                     <FontIcon Glyph="&#xE7A7;" FontSize="16"/>
                 </Button>
@@ -128,7 +137,78 @@
                 <FontIcon Glyph="&#xE711;" FontSize="13"/>
             </Button>
         </Grid>
-        <Grid Grid.Row="3">
+        <StackPanel x:Name="PageBar" Grid.Row="3" Visibility="Collapsed" Background="#F6F8F8"
+                    BorderThickness="0,0,0,1" BorderBrush="#D7DFDE" Padding="12,3" Spacing="5">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                          VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <Button x:Name="PreviousPage" Click="PreviousClick" AutomationProperties.Name="上一页">
+                        <FontIcon Glyph="&#xE76B;" FontSize="12"/>
+                    </Button>
+                    <TextBox x:Name="PageNumber" Width="56" MinWidth="0" Height="32" TextAlignment="Center"
+                             VerticalAlignment="Center" Padding="4,4" KeyDown="PageNumberKeyDown" LostFocus="PageNumberLostFocus"
+                             AutomationProperties.Name="页码" ToolTipService.ToolTip="输入页码后按回车跳转"/>
+                    <TextBlock x:Name="PageTotal" VerticalAlignment="Center" Foreground="#526467"/>
+                    <Button x:Name="NextPage" Click="NextClick" AutomationProperties.Name="下一页">
+                        <FontIcon Glyph="&#xE76C;" FontSize="12"/>
+                    </Button>
+                    <Button Click="AddPageClick" Content="＋ 新增页" Foreground="#155F54" Background="#DEEEEA"
+                            ToolTipService.ToolTip="在本页后插入同尺寸空白页"/>
+                    <Button Click="TogglePageOptions" ToolTipService.ToolTip="页面管理、纸张尺寸和方向">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="页面设置" Foreground="#155F54"/>
+                            <TextBlock x:Name="PageSizeLabel" FontSize="12" VerticalAlignment="Center" Foreground="#526467"/>
+                            <FontIcon Glyph="&#xE70D;" FontSize="10"/>
+                        </StackPanel>
+                    </Button>
+                    <Rectangle Width="1" Height="17" Margin="5,0" Fill="#CED6D7"/>
+                    <Button Content="适应页宽" Click="FitWidthClick"/>
+                    <Button Content="整页" Click="FitPageClick"/>
+                </StackPanel>
+            </ScrollViewer>
+            <StackPanel x:Name="PageOptions" Visibility="Collapsed" Spacing="4" Padding="4,0,0,4">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                              VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button Content="A3" Tag="A3" Click="PaperPreset"/>
+                        <Button Content="A4" Tag="A4" Click="PaperPreset"/>
+                        <Button Content="A5" Tag="A5" Click="PaperPreset"/>
+                        <Button Content="B5" Tag="B5" Click="PaperPreset"/>
+                        <Button Content="Letter" Tag="Letter" Click="PaperPreset"/>
+                        <TextBlock Text="宽" VerticalAlignment="Center"/>
+                        <TextBox x:Name="PaperWidth" Width="86" Height="32" VerticalAlignment="Center" AutomationProperties.Name="宽度（毫米）"/>
+                        <TextBlock Text="高" VerticalAlignment="Center"/>
+                        <TextBox x:Name="PaperHeight" Width="86" Height="32" VerticalAlignment="Center" AutomationProperties.Name="高度（毫米）"/>
+                        <TextBlock Text="mm" Foreground="#526467" VerticalAlignment="Center"/>
+                        <Button Content="横竖互换" Click="RotatePaper"/>
+                    </StackPanel>
+                </ScrollViewer>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                              VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button Content="应用到本页" Click="ApplyPaper" Background="#155F54" Foreground="White"/>
+                        <Button Content="向前插页" Click="InsertBeforeClick" Background="White"/>
+                        <Button Content="向后插页" Click="InsertAfterClick" Background="White"/>
+                        <Rectangle Width="1" Height="17" Margin="5,0" Fill="#CED6D7"/>
+                        <Button x:Name="MoveEarlier" Content="前移" Click="MoveEarlierClick" ToolTipService.ToolTip="将本页前移一页"/>
+                        <Button x:Name="MoveLater" Content="后移" Click="MoveLaterClick" ToolTipService.ToolTip="将本页后移一页"/>
+                        <Button x:Name="DeletePageButton" Content="删除本页" Click="DeletePageClick" Foreground="#9B3330"/>
+                        <Button Content="收起" Click="TogglePageOptions"/>
+                    </StackPanel>
+                </ScrollViewer>
+                <TextBlock x:Name="PaperHint" FontSize="12" Foreground="#526467" TextWrapping="Wrap"/>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel x:Name="FileBar" Grid.Row="4" Visibility="Collapsed" Orientation="Horizontal"
+                    Padding="16,4" Spacing="6" Background="#F6F8F8">
+            <Button Content="打开…" Click="OpenClick" ToolTipService.ToolTip="打开  Ctrl + O"/>
+            <Button Content="保存" Click="SaveClick" ToolTipService.ToolTip="保存  Ctrl + S"/>
+            <Button Content="另存为…" Click="SaveAsClick" ToolTipService.ToolTip="另存为  Ctrl + Shift + S"/>
+        </StackPanel>
+        <Border x:Name="RecoveryNotice" Grid.Row="5" Background="#FFF2D8" Padding="16,8" Visibility="Collapsed">
+            <TextBlock x:Name="RecoveryWarningText" TextWrapping="Wrap" MaxLines="3" IsTextSelectionEnabled="True"/>
+        </Border>
+        <Grid Grid.Row="6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -256,7 +336,7 @@
                                 <FontIcon Glyph="&#xE711;" FontSize="13"/>
                             </Button>
                         </Grid>
-                        <TextBlock Text="算法设置对整张画布生效，保留原始采样。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
+                        <TextBlock Text="压感和几何算法随文档保存，抗锯齿对所有文档生效。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
                         <ComboBox Header="压感映射" x:Name="PressureChoice" SelectedIndex="0" HorizontalAlignment="Stretch">
                             <ComboBoxItem Content="线性"/>
                             <ComboBoxItem Content="Gamma 曲线"/>

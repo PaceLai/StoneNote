@@ -23,7 +23,7 @@ public sealed partial class MainWindow : Window
     private readonly ushort[] text = new ushort[2048];
     private nint session;
     private int queued;
-    private bool closed, failed, busy;
+    private bool closed, failed, busy, paged;
     private Layout layout;
     private double lastZoom;
 
@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Window
         SetupInkPanel();
         SetupTools();
         SetupPalette();
-        Title = "StoneNote  ·  0.0.9  ·  手写原型";
+        SetupFiles();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
@@ -48,7 +48,8 @@ public sealed partial class MainWindow : Window
         };
         Root.SizeChanged += (_, _) =>
         {
-            double width = Root.ActualWidth;
+            PageModeButton.Visibility = Root.ActualWidth >= 540 ? Visibility.Visible : Visibility.Collapsed;
+            double width = Root.ActualWidth - 37 - (PageModeButton.Visibility == Visibility.Visible ? 37 : 0);
             Hint.Visibility = width >= 1450 ? Visibility.Visible : Visibility.Collapsed;
             GeometryGroup.Visibility = width >= 1260 ? Visibility.Visible : Visibility.Collapsed;
             QuickColors.Visibility = width >= 1115 ? Visibility.Visible : Visibility.Collapsed;
@@ -78,14 +79,21 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            recoveryTimer?.Stop();
+            lease?.Dispose();
             active = null;
             statsTimer.Stop();
             retry.Stop();
             settingsTimer.Stop();
             confirmTimer.Stop();
-            if (session != 0) sn_close(session);
+            if (session != 0)
+            {
+                try { DetachSwapChain(); }
+                finally { sn_close(session); }
+            }
             session = 0;
         };
+        Shortcut(VirtualKey.F7, SwitchCanvas);
         Shortcut(VirtualKey.F12, () => ToggleStats(this, null!));
         Shortcut(VirtualKey.F11, () => AppWindow.SetPresenter(AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
             ? AppWindowPresenterKind.Default : AppWindowPresenterKind.FullScreen));
@@ -107,8 +115,10 @@ public sealed partial class MainWindow : Window
         var shortcut = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         shortcut.Invoked += (_, args) =>
         {
-            // B/E are also hex digits. Leave text editing and undo to the picker.
-            if (ColorEditor.Visibility == Visibility.Visible &&
+            // Preserve text editing in the picker and page fields. Function
+            // keys remain available even while the page number has focus.
+            if (key != VirtualKey.S && key != VirtualKey.O && (key == VirtualKey.B || key == VirtualKey.E || ctrl) &&
+                (ColorEditor.Visibility == Visibility.Visible || paged) &&
                 FocusManager.GetFocusedElement(Root.XamlRoot) is Microsoft.UI.Xaml.Controls.TextBox) return;
             args.Handled = true;
             action();
@@ -129,6 +139,32 @@ public sealed partial class MainWindow : Window
         Interlocked.Exchange(ref w.queued, 0);
     }
 
+    private nint QuerySwapChainPanel()
+    {
+        var guid = new Guid("63aad0b8-7c24-40ff-85a8-640d944cc325");
+        var panel = ((IWinRTObject)Panel).NativeObject.ThisPtr;
+        Marshal.ThrowExceptionForHR(Marshal.QueryInterface(panel, in guid, out nint native));
+        return native;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int SetSwapChain(nint panel, nint swapChain);
+
+    private void DetachSwapChain()
+    {
+        // WinUI holds its own swap chain reference. Release it on the UI
+        // thread while the wgpu device and command queue are still alive.
+        var native = QuerySwapChainPanel();
+        try
+        {
+            // ISwapChainPanelNative::SetSwapChain follows the three IUnknown slots.
+            var method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(native), 3 * IntPtr.Size);
+            var detach = Marshal.GetDelegateForFunctionPointer<SetSwapChain>(method);
+            Marshal.ThrowExceptionForHR(detach(native, 0));
+        }
+        finally { Marshal.Release(native); }
+    }
+
     private void UpdateLayout()
     {
         if (closed || failed || !Host.IsLoaded || Host.XamlRoot == null || Host.ActualWidth < 1 || Host.ActualHeight < 1) return;
@@ -142,9 +178,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                var guid = new Guid("63aad0b8-7c24-40ff-85a8-640d944cc325");
-                var panel = ((IWinRTObject)Panel).NativeObject.ThisPtr;
-                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(panel, in guid, out nint native));
+                var native = QuerySwapChainPanel();
                 try
                 {
                     active = this;
@@ -152,6 +186,7 @@ public sealed partial class MainWindow : Window
                 }
                 finally { Marshal.Release(native); }
                 if (session == 0) { Fail(Message()); return; }
+                queue.TryEnqueue(StartRecovery);
             }
             catch (Exception ex) { Fail(ex.Message); return; }
         }
@@ -177,6 +212,21 @@ public sealed partial class MainWindow : Window
             if (result < 0) { Fail(Message()); return; }
             var flags = (FrameFlags)result;
             if ((flags & FrameFlags.Retry) != 0 && !retry.IsEnabled) retry.Start();
+            bool isPaged = (flags & FrameFlags.Paged) != 0;
+            if (isPaged != paged)
+            {
+                paged = isPaged;
+                PageBar.Visibility = paged ? Visibility.Visible : Visibility.Collapsed;
+                PageOptions.Visibility = Visibility.Collapsed;
+                RestoreAppearance();
+                PageModeButton.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(paged
+                    ? Windows.UI.Color.FromArgb(255, 222, 238, 234) : Microsoft.UI.Colors.Transparent);
+                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(PageModeButton, paged ? "返回无限画布  F7" : "切换到分页试写  F7");
+                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(ClearButton, paged ? "清空视口中心所在页，可撤销" : "清空画布，可撤销");
+                Disarm();
+            }
+            UpdateFileTitle((flags & FrameFlags.Modified) != 0);
+            if (paged && (flags & FrameFlags.PageViewChanged) != 0) RefreshPageInfo();
             bool canUndo = (flags & FrameFlags.CanUndo) != 0;
             bool canRedo = (flags & FrameFlags.CanRedo) != 0;
             if (UndoButton.IsEnabled != canUndo) UndoButton.IsEnabled = canUndo;
@@ -215,6 +265,8 @@ public sealed partial class MainWindow : Window
             statsTimer.Start();
         }
     }
+    private void SwitchCanvas() { Disarm(); Tick(Command.SwitchCanvas); }
+    private void PageModeClick(object sender, RoutedEventArgs args) => SwitchCanvas();
     private void GeometryClick(object sender, RoutedEventArgs args) => SwitchGeometry();
     private void ZoomOut(object sender, RoutedEventArgs args) => Tick(Command.ZoomOut);
     private void ZoomIn(object sender, RoutedEventArgs args) => Tick(Command.ZoomIn);
@@ -228,11 +280,11 @@ public sealed partial class MainWindow : Window
         Tick(Command.ResetStats);
         RefreshStats();
     }
-    private void Disarm() { confirmTimer.Stop(); ClearLabel.Text = "清空"; }
+    private void Disarm() { confirmTimer.Stop(); ClearLabel.Text = "清空"; DeletePageButton.Content = "删除本页"; deleteArmed = false; }
     private void ClearClick(object sender, RoutedEventArgs args)
     {
-        if (confirmTimer.IsEnabled) { Disarm(); Tick(Command.Clear); }
-        else { ClearLabel.Text = "确认清空"; confirmTimer.Start(); }
+        if (confirmTimer.IsEnabled && !deleteArmed) { Disarm(); Tick(Command.Clear); }
+        else { Disarm(); ClearLabel.Text = paged ? "确认清页" : "确认清空"; confirmTimer.Start(); }
     }
 }
 

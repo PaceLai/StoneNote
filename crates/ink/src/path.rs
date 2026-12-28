@@ -23,6 +23,19 @@ fn interpolate(s: Segment, t: f64) -> BrushPoint {
 }
 
 impl Span {
+    /// Restore a closed interval only after validating it against its source.
+    pub fn checked(len: usize, start: f64, end: f64) -> Option<Self> {
+        (len > 0
+            && start >= 0.
+            && end <= (len - 1) as f64
+            && (start < end || (len == 1 && start == end)))
+            .then_some(Self { start, end })
+    }
+
+    pub fn interval(self) -> [f64; 2] {
+        [self.start, self.end]
+    }
+
     pub fn whole(raw: &[RawSample]) -> Self {
         Self {
             start: 0.,

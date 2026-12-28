@@ -1,6 +1,7 @@
 use super::*;
 use stonenote_ink::Geometry;
 mod color;
+mod pages;
 mod workload;
 
 #[test]

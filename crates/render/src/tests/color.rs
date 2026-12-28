@@ -204,8 +204,8 @@ fn atlas_matches_serial_across_clips_pages_dpi_resize_and_live_algorithm_changes
     c.contact(2, 101, [110., 90.], Some(0.3), false);
     c.contact(2, 102, [160., 160.], Some(0.8), false);
     compare(&mut s, &mut reference, &c, 1., [W, H]);
-    assert!(s.plan.pages.len() > 3);
-    assert!(s.plan.pages.iter().any(|page| page.len() > 1));
+    assert!(s.plan.batches.len() > 3);
+    assert!(s.plan.batches.iter().any(|page| page.len() > 1));
     c.view.origin[0] += 0.25;
     compare(&mut s, &mut reference, &c, 1.5, [W, H]);
     c.set_algorithms(Pressure::Gamma(2.), Geometry::Projected);

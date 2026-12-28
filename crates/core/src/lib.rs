@@ -1,11 +1,18 @@
 //! Document units equal DIPs at 100%. All view changes are timestamped in the
 //! same monotonic clock as samples, including changes between two history rows.
+mod content;
 mod document;
 mod history;
+mod layout;
+mod pages;
+pub mod storage;
+mod stroke;
 mod viewport;
-pub use document::{Stroke, StrokeId};
+pub use layout::{Layout, PageRect, PageSize};
+pub use pages::PageFit;
 use stonenote_ink::{Brush, Geometry, Pressure, Sweep};
 pub use stonenote_ink::{Point, RawSample};
+pub use stroke::{Stroke, StrokeId};
 pub use viewport::View;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,21 +63,65 @@ impl Tool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Appearance {
+    nonlinear: bool,
+    gamma: f64,
+    geometry: Geometry,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            nonlinear: false,
+            gamma: 1.6,
+            geometry: Geometry::Tangent,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Canvas {
     pub view: View,
     views: Vec<(u64, View)>,
     document: document::Document,
+    // Latched at contact start. A growing stroke needs no page search.
+    target: usize,
+    page_origin: Point,
     tool: Tool,
     pen_style: StrokeStyle,
-    pressure: Pressure,
-    geometry: Geometry,
+    clock: Option<std::num::NonZeroU64>,
+    saved: storage::SavePoint,
+    unfiled_recovery: bool,
+    appearance: Appearance,
     last_erase: Option<(Point, View)>,
     suppressed: Option<u64>,
     active: Option<u64>,
     pan: Option<(u64, Point)>,
 }
 impl Canvas {
+    pub fn paged(sizes: &[PageSize]) -> Option<Self> {
+        Some(Self {
+            document: document::Document::paged(sizes)?,
+            ..Default::default()
+        })
+    }
+    pub fn layout(&self) -> &Layout {
+        &self.document.layout
+    }
+
+    /// Open with the first sheet centered, without enlarging small sheets.
+    pub fn fit_first_page(&mut self, time: u64, extent: Point) {
+        let Some(page) = self.document.layout.page(0) else {
+            return;
+        };
+        let zoom = ((extent[0] - 48.) / page.size[0]).clamp(0.05, 1.);
+        self.view = View {
+            origin: [(page.size[0] - extent[0] / zoom) / 2., -24. / zoom],
+            zoom,
+        };
+        self.changed(time);
+    }
     fn changed(&mut self, t: u64) {
         self.views.push((t, self.view));
     }
@@ -106,16 +157,35 @@ impl Canvas {
         self.pen_style
     }
 
-    /// Global experiments shared by hit testing and rendering.
+    /// Native ticks per second, latched on the next pen down. Default: nanoseconds.
+    pub fn set_input_clock(&mut self, hz: std::num::NonZeroU64) {
+        self.clock = Some(hz);
+    }
+
+    /// Document appearance shared by hit testing and rendering.
     pub fn set_algorithms(&mut self, pressure: Pressure, geometry: Geometry) {
-        self.pressure = pressure;
-        self.geometry = geometry;
+        self.appearance.nonlinear = matches!(pressure, Pressure::Gamma(_));
+        if let Pressure::Gamma(gamma) = pressure {
+            self.appearance.gamma = gamma;
+        }
+        self.appearance.geometry = geometry;
     }
     pub fn pressure(&self) -> Pressure {
-        self.pressure
+        if self.appearance.nonlinear {
+            Pressure::Gamma(self.appearance.gamma)
+        } else {
+            Pressure::Linear
+        }
+    }
+    pub fn gamma(&self) -> f64 {
+        self.appearance.gamma
+    }
+    /// Retain the exponent even when the pressure curve is linear.
+    pub fn set_gamma(&mut self, gamma: f64) {
+        self.appearance.gamma = gamma;
     }
     pub fn geometry(&self) -> Geometry {
-        self.geometry
+        self.appearance.geometry
     }
 
     fn finish_contact(&mut self) {
@@ -142,12 +212,21 @@ impl Canvas {
             self.pan = None
         }
     }
+    /// Ink in the current editing target. Use strokes_on for rendering.
     pub fn strokes(&self) -> &[Stroke] {
-        self.document.strokes()
+        self.strokes_on(self.target)
     }
-    /// Only a contact with the pen can still extend the last stroke.
-    pub fn completed_count(&self) -> usize {
-        self.strokes().len() - usize::from(self.active.is_some() && self.tool == Tool::Pen)
+    pub fn strokes_on(&self, page: usize) -> &[Stroke] {
+        self.document.strokes(page)
+    }
+    pub fn stroke_count(&self) -> usize {
+        self.document.count()
+    }
+    pub fn has_contact(&self) -> bool {
+        self.active.is_some() || self.pan.is_some() || self.suppressed.is_some()
+    }
+    pub fn writing_page(&self) -> Option<usize> {
+        (self.active.is_some() && self.tool == Tool::Pen).then_some(self.target)
     }
     /// Document-local revision of non-append edits, including undo/redo.
     pub fn edit_revision(&self) -> u64 {
@@ -168,13 +247,27 @@ impl Canvas {
             self.suppressed = Some(id);
         }
     }
+    /// The UI supplies the center of the visible canvas in DIPs.
+    pub fn clear_at(&mut self, center: Point) -> bool {
+        self.finish_for_edit();
+        let page = self.document.layout.nearest(self.view.world(center)[1]);
+        if let Some(rect) = self.document.layout.page(page) {
+            let local = rect.local_view(self.view);
+            let bottom = local.world(center.map(|x| 2. * x));
+            if (0..2).any(|axis| bottom[axis] <= 0. || local.origin[axis] >= rect.size[axis]) {
+                return false;
+            }
+        }
+        self.target = page;
+        self.document.clear(self.target)
+    }
     pub fn clear(&mut self) -> bool {
         self.finish_for_edit();
-        self.document.clear()
+        self.document.clear(self.target)
     }
     /// One history step. An empty or unchanged selection never interrupts writing.
     pub fn recolor(&mut self, ids: &[StrokeId], rgb: [u8; 3]) -> bool {
-        if !self.document.recolor(ids, rgb) {
+        if !self.document.recolor(self.target, ids, rgb) {
             return false;
         }
         self.finish_for_edit();
@@ -182,14 +275,14 @@ impl Canvas {
     }
     pub fn undo(&mut self) -> bool {
         self.finish_for_edit();
-        self.document.undo()
+        self.document.replay(false, &mut self.target)
     }
     pub fn redo(&mut self) -> bool {
         if !self.can_redo() {
             return false;
         }
         self.finish_for_edit();
-        self.document.redo()
+        self.document.replay(true, &mut self.target)
     }
     pub fn contact(
         &mut self,
@@ -217,39 +310,64 @@ impl Canvas {
         }
         self.pan = None;
         let view = self.at(time);
-        let pos = view.world(p);
+        let world = view.world(p);
         let begin = self.active != Some(id);
         if begin {
             self.finish_contact();
+            let Some(page) = self.document.layout.hit(world) else {
+                // Starting in a gap cannot begin a stroke halfway through a drag.
+                self.suppressed = Some(id);
+                return None;
+            };
+            self.target = page;
+            self.page_origin = self
+                .document
+                .layout
+                .page(page)
+                .map_or([0.; 2], |p| p.origin);
+            self.active = Some(id);
         }
-        self.active = Some(id);
         if let Some(diameter_dip) = self.tool.eraser_diameter() {
-            // A camera jump must not create an eraser path across the page.
+            // Sweep in world space, even across gaps that contain no samples.
+            // A camera jump must not erase the distance between views.
             let start = self
                 .last_erase
                 .filter(|(_, previous)| *previous == view)
-                .map_or(pos, |(point, _)| point);
-            self.last_erase = Some((pos, view));
+                .map_or(world, |(point, _)| point);
+            self.last_erase = Some((world, view));
             let sweep = Sweep {
                 start,
-                end: pos,
+                end: world,
                 radius: f64::from(diameter_dip) * 0.5 / view.zoom,
             };
-            if matches!(self.tool, Tool::AreaEraser { .. }) {
-                self.document.cut(sweep, self.pressure, self.geometry);
-            } else {
-                self.document.erase(sweep, self.pressure, self.geometry);
-            }
+            self.document.erase(
+                sweep,
+                self.pressure(),
+                self.geometry(),
+                matches!(self.tool, Tool::AreaEraser { .. }),
+            );
             return None;
         }
+        let pos = [
+            world[0] - self.page_origin[0],
+            world[1] - self.page_origin[1],
+        ];
         if begin {
-            self.document.begin_stroke(pos, self.pen_style);
+            self.document.begin_stroke(
+                self.target,
+                pos,
+                self.pen_style,
+                self.clock.map_or(1_000_000_000, |v| v.get()),
+            );
         }
-        Some(self.document.write(RawSample {
-            pos,
-            time,
-            pressure,
-        }))
+        Some(self.document.write(
+            self.target,
+            RawSample {
+                pos,
+                time,
+                pressure,
+            },
+        ))
     }
 }
 #[cfg(test)]

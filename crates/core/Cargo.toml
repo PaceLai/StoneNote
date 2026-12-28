@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 stonenote-ink.workspace = true
+crc32fast = "1.5"

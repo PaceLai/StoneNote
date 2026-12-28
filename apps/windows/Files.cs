@@ -1,0 +1,245 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.Windows.Storage.Pickers;
+using Windows.System;
+using static StoneNote.Native;
+
+namespace StoneNote;
+
+public sealed partial class MainWindow
+{
+    private const string Extension = ".stonenote";
+    private readonly string?[] paths = new string?[2];
+    private int CurrentSlot => paged ? 1 : 0;
+    private bool fileBusy, closePending, allowClose;
+    private (int Slot, string? Path, bool Modified)? displayedFile;
+
+    private void SetupFiles()
+    {
+        UpdateFileTitle(false);
+        Shortcut(VirtualKey.O, OpenFile, true);
+        Shortcut(VirtualKey.S, () => SaveFile(false), true);
+        Shortcut(VirtualKey.S, () => SaveFile(true), true, true);
+        AppWindow.Closing += OnClosing;
+    }
+
+    private static string Kind(int slot) => slot == 0 ? "无限画布" : "分页文档";
+    private string NameOf(int slot) => Path.GetFileName(paths[slot]) ?? "未命名";
+    private void UpdateFileTitle(bool modified)
+    {
+        var key = (CurrentSlot, paths[CurrentSlot], modified);
+        if (key == displayedFile) return;
+        displayedFile = key;
+        Title = $"{(modified ? "*" : "")}{NameOf(CurrentSlot)}  ·  {Kind(CurrentSlot)}  ·  StoneNote 0.0.9";
+    }
+
+    private void ToggleFiles(object sender, RoutedEventArgs args)
+    {
+        FileBar.Visibility = FileBar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private void OpenClick(object sender, RoutedEventArgs args) => OpenFile();
+    private void SaveClick(object sender, RoutedEventArgs args) => SaveFile(false);
+    private void SaveAsClick(object sender, RoutedEventArgs args) => SaveFile(true);
+
+    // An owned native modal dialog also blocks the independent ink HWND.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(nint owner, string message, string title, uint flags);
+    private nint Owner => WinRT.Interop.WindowNative.GetWindowHandle(this);
+    private enum Choice { Cancel = 2, Save = 6, Discard = 7 }
+    private Choice Ask(int slot, string action) => (Choice)MessageBox(Owner,
+        $"{action}前，是否保存{Kind(slot)}「{NameOf(slot)}」的更改？\n选择“否”将放弃未保存的修改。",
+        "StoneNote", 0x23); // MB_YESNOCANCEL | MB_ICONQUESTION
+
+    private static string ErrorText(ushort[] error) =>
+        MemoryMarshal.Cast<ushort, char>(error.AsSpan(0, Array.IndexOf(error, (ushort)0))).ToString();
+
+    private async void RunFileCommand(Func<Task> command)
+    {
+        if (closed || fileBusy || session == 0) return;
+        fileBusy = true;
+        FileButton.IsEnabled = false;
+        FileBar.Visibility = Visibility.Collapsed;
+        Disarm();
+        try
+        {
+            await recoveryWrite;
+            if (closed) return;
+            Tick();
+            await command();
+        }
+        catch (Exception e)
+        {
+            closePending = false;
+            if (!closed) MessageBox(Owner, e.Message, "StoneNote · 文件操作失败", 0x10);
+        }
+        finally
+        {
+            fileBusy = false;
+            if (!closed)
+            {
+                FileButton.IsEnabled = true;
+                if (closePending)
+                {
+                    closePending = false;
+                    queue.TryEnqueue(RequestClose);
+                }
+            }
+        }
+    }
+
+    private DocumentInfo FileInfoFor(int slot)
+    {
+        sn_document_info(session, slot, out var info);
+        return info;
+    }
+    private bool Modified(int slot) => FileInfoFor(slot).Modified != 0;
+    private static bool SamePath(string a, string? b) =>
+        b != null && string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    private void SaveFile(bool saveAs)
+    {
+        int slot = CurrentSlot;
+        RunFileCommand(() => SaveSlot(slot, saveAs));
+    }
+
+    private async Task<bool> SaveSlot(int slot, bool saveAs = false)
+    {
+        var path = paths[slot];
+        if (path == null || saveAs)
+        {
+            var picker = new FileSavePicker(AppWindow.Id)
+            {
+                SuggestedFileName = path == null ? Kind(slot) : Path.GetFileNameWithoutExtension(path),
+                DefaultFileExtension = Extension
+            };
+            picker.FileTypeChoices.Add("StoneNote 文档", [Extension]);
+            path = (await picker.PickSaveFileAsync())?.Path;
+            if (closed || string.IsNullOrEmpty(path)) return false;
+        }
+        await WriteSlot(slot, path);
+        return !closed;
+    }
+
+    private async Task WriteSlot(int slot, string path)
+    {
+        if (SamePath(path, paths[1 - slot]))
+            throw new IOException("另一份打开的文档正在使用此文件，请另选文件名。");
+        Tick();
+        var error = new ushort[2048];
+        nint snapshot = sn_snapshot(session, slot, error);
+        if (snapshot == 0) throw new IOException(ErrorText(error));
+        bool success = false;
+        try
+        {
+            // Only a detached snapshot goes to the worker. F7 and new edits
+            // can proceed while the file is being encoded and replaced.
+            success = await Task.Run(() => sn_write(snapshot, path, (nuint)path.Length, error) == 0);
+            if (!success) throw new IOException(ErrorText(error));
+            paths[slot] = path;
+        }
+        finally { sn_finish_save(session, slot, snapshot, success ? 1 : 0); }
+        if (closed) return;
+        if (!Modified(slot)) RetireLog(slot);
+        UpdateFileTitle(Modified(CurrentSlot));
+    }
+
+    private void OpenFile() => RunFileCommand(async () =>
+    {
+        var picker = new FileOpenPicker(AppWindow.Id);
+        picker.FileTypeFilter.Add(Extension);
+        var file = await picker.PickSingleFileAsync();
+        if (!closed && file != null) await ReadFile(file.Path);
+    });
+
+    private async Task ReadFile(string path)
+    {
+        // Validate first. After saving the outgoing file, read again to
+        // handle both opening the same path and edits made during the save.
+        while (!closed)
+        {
+            var error = new ushort[2048];
+            int slot = 0;
+            nint incoming = await Task.Run(() => sn_read(path, (nuint)path.Length, out slot, error));
+            if (incoming == 0) throw new IOException(ErrorText(error));
+            try
+            {
+                if (closed) return;
+                Tick();
+                if (SamePath(path, paths[1 - slot]))
+                    throw new IOException("此路径已绑定到另一种文档，请先将另一份文档另存为。");
+                if (Modified(slot))
+                {
+                    var choice = Ask(slot, "打开文件");
+                    if (choice == Choice.Save)
+                    {
+                        if (!await SaveSlot(slot)) return;
+                        continue;
+                    }
+                    if (choice != Choice.Discard) return;
+                }
+                if (sn_install(session, incoming, error) < 0) throw new IOException(ErrorText(error));
+                RetireLog(slot);
+                ShowInstalled(slot, path);
+                return;
+            }
+            finally { sn_release_file(incoming); }
+        }
+    }
+
+    private void ShowInstalled(int slot, string? path)
+    {
+        paths[slot] = path;
+        PageOptions.Visibility = Visibility.Collapsed;
+        Disarm();
+        if (slot == CurrentSlot) RestoreAppearance();
+        Tick(Command.Redraw);
+        if (paged) RefreshPageInfo();
+    }
+
+    private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (allowClose || closed || session == 0) return;
+        args.Cancel = true;
+        if (fileBusy) { closePending = true; return; }
+        queue.TryEnqueue(RequestClose);
+    }
+
+    private void RequestClose() => RunFileCommand(async () =>
+    {
+        closePending = false;
+        var discarded = new DocumentInfo?[2];
+        // Recheck after asynchronous saves, including changes to either
+        // document while a picker or worker was active.
+        while (!closed)
+        {
+            Tick(Command.Cancel);
+            int? save = null;
+            foreach (int slot in new[] { CurrentSlot, 1 - CurrentSlot })
+            {
+                var info = FileInfoFor(slot);
+                if (info.Modified == 0 || info.Equals(discarded[slot])) continue;
+                var choice = Ask(slot, "关闭窗口");
+                if (choice == Choice.Save) { save = slot; break; }
+                if (choice != Choice.Discard) return;
+                discarded[slot] = info;
+            }
+            if (save == null)
+            {
+                var first = RetireLog(0);
+                var second = RetireLog(1);
+                if ((first ?? second) is string warning)
+                    MessageBox(Owner, warning, "StoneNote · 恢复文件", 0x30);
+                allowClose = true;
+                Close();
+                return;
+            }
+            if (!await SaveSlot(save.Value)) return;
+        }
+    });
+}

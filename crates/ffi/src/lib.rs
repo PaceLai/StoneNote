@@ -5,7 +5,9 @@ use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
 };
-use stonenote_core::{Canvas, Point, Stroke, StrokeId, Tool};
+use stonenote_core::{Canvas, PageSize, Point, Stroke, StrokeId, Tool};
+mod files;
+mod pages;
 mod settings;
 use stonenote_ink::{Brush, Pipeline};
 use stonenote_platform_win::dx12::Renderer;
@@ -150,10 +152,35 @@ struct Record {
     _recv: u64,
     _sample: Sample,
 }
+// The preview keeps both documents alive, including their own camera and
+// history. Only tool preferences follow F7.
+fn switch_canvas(
+    current: &mut Canvas,
+    other: &mut Option<Canvas>,
+    time: u64,
+    extent: Point,
+) -> bool {
+    if current.has_contact() {
+        return false;
+    }
+    let next = other.get_or_insert_with(|| {
+        let mut paged = Canvas::paged(&[PageSize::A4]).expect("valid A4 page");
+        files::configure_clock(&mut paged);
+        paged.fit_first_page(time, extent);
+        paged
+    });
+    next.set_pen_style(current.pen_style());
+    next.set_tool(current.tool());
+    std::mem::swap(current, next);
+    true
+}
+
 struct Session {
     input: Input,
     gpu: Renderer,
     canvas: Canvas,
+    other: Option<Canvas>,
+    journals: [stonenote_core::storage::recovery::Journal; 2],
     area: Area,
     dpi: f64,
     anchor: Option<Point>,
@@ -167,6 +194,9 @@ impl Session {
         let t = now();
         let c = &mut self.canvas;
         let old_cursor = (c.tool(), self.cursor);
+        let old_layout = c.layout().id();
+        let old_view = c.view;
+        let resized = self.area != area || self.dpi != dpi;
         let m = &mut self.stats;
         let mut batches = 0;
         let mut latest = None;
@@ -268,7 +298,7 @@ impl Session {
         if let Some(q) = latest {
             m.age.add(ms(now(), q))
         }
-        if self.area != area || self.dpi != dpi {
+        if resized {
             self.input.resize(area);
             self.gpu.resize(area[2] as u32, area[3] as u32);
             self.area = area;
@@ -276,6 +306,7 @@ impl Session {
             self.dirty = true;
         }
         let center = [area[2] as f64 / dpi / 2., area[3] as f64 / dpi / 2.];
+        let extent = center.map(|v| 2. * v);
         match op {
             1..=3 => {
                 let zoom = match op {
@@ -286,7 +317,7 @@ impl Session {
                 c.zoom(now(), self.anchor.unwrap_or(center), zoom);
                 self.dirty = true;
             }
-            4 => self.dirty |= c.clear(),
+            4 => self.dirty |= c.clear_at(center),
             5 => {
                 self.cursor = None;
                 c.cancel();
@@ -334,7 +365,29 @@ impl Session {
             // Consume queued samples with the old style first. No redraw:
             // neither the active stroke nor completed ink changes color.
             14 => settings::set_pen_color(c, args)?,
+            15 => {
+                if switch_canvas(c, &mut self.other, now(), extent) {
+                    self.anchor = None;
+                    self.dirty = true;
+                }
+            }
+            16..=22 => {
+                if pages::command(c, op, args, now(), extent) {
+                    self.anchor = None;
+                    self.dirty = true;
+                }
+            }
             _ => (),
+        }
+        let changed_layout = c.layout().id() != old_layout;
+        if changed_layout && op != 15 {
+            c.show_page(
+                now(),
+                extent,
+                c.target_page(),
+                stonenote_core::PageFit::KeepZoom,
+            );
+            self.anchor = None;
         }
         // Hover, leaving the canvas, resizing the eraser and switching back to
         // the pen can all change the overlay without changing the document.
@@ -346,7 +399,12 @@ impl Session {
             self.dirty = false
         }
         // Positive result bits mirror Native.FrameFlags. Only bit 0 needs a retry.
-        Ok(i32::from(self.dirty) | (i32::from(c.can_undo()) << 1) | (i32::from(c.can_redo()) << 2))
+        Ok(i32::from(self.dirty)
+            | (i32::from(c.can_undo()) << 1)
+            | (i32::from(c.can_redo()) << 2)
+            | (i32::from(c.layout().is_paged()) << 3)
+            | (i32::from(changed_layout || old_view != c.view || resized) << 4)
+            | (i32::from(c.is_modified()) << 5))
     }
     fn info(&self) -> String {
         let m = &self.stats;
@@ -371,7 +429,7 @@ impl Session {
             m.frames.quantiles(),
             m.peak,
             self.gpu.scene.visible,
-            self.canvas.strokes().len(),
+            self.canvas.stroke_count(),
             self.gpu.scene.updated,
             m.errors,
             m.last_error
@@ -431,6 +489,8 @@ extern "C" fn sn_open(
         let area = l.area();
         let gpu = unsafe { Renderer::new(panel, area[2] as u32, area[3] as u32) }?;
         let input = Input::start(parent, area, wake)?;
+        let mut canvas = Canvas::default();
+        files::configure_clock(&mut canvas);
         Ok(Box::into_raw(Box::new(Session {
             input,
             gpu,
@@ -438,7 +498,9 @@ extern "C" fn sn_open(
             dpi: l.dpi,
             anchor: None,
             cursor: None,
-            canvas: Canvas::default(),
+            canvas,
+            other: None,
+            journals: Default::default(),
             log: vec![],
             stats: Metrics::default(),
             dirty: true,
@@ -481,6 +543,36 @@ extern "C" fn sn_close(s: *mut Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_preserves_independent_views_histories_and_common_tools() {
+        let mut c = Canvas::default();
+        let mut other = None;
+        let mut switch = |c: &mut Canvas| switch_canvas(c, &mut other, 2, [640., 480.]);
+        let id = c.contact(1, 1, [0.; 2], None, false).unwrap();
+        assert!(!switch(&mut c));
+        c.end(1);
+        c.zoom(1, [1.; 2], 2.);
+        let view = c.view;
+        assert!(switch(&mut c));
+        assert!(c.layout().is_paged());
+        let fit = c.view;
+        assert_eq!(c.at(2), fit);
+        assert!(fit.zoom < 1.);
+        assert!(!c.can_undo());
+        let p = c.contact(2, 3, [320., 100.], None, false).unwrap();
+        c.end(2);
+        c.set_tool(Tool::AreaEraser { diameter_dip: 20 });
+        assert!(switch(&mut c));
+        assert_eq!(c.view, view);
+        assert_eq!(c.strokes()[0].id(), id);
+        assert_eq!(c.tool(), Tool::AreaEraser { diameter_dip: 20 });
+        assert!(c.undo());
+        assert!(switch(&mut c));
+        assert_eq!(c.view, fit);
+        assert_eq!(c.strokes_on(0)[0].id(), p);
+        assert!(!c.can_redo());
+    }
+
     #[test]
     fn pressure_panel_preserves_short_peaks_and_resets_for_next_stroke() {
         let mut p = Pressure::default();

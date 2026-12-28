@@ -1,4 +1,4 @@
-use stonenote_core::{Canvas, Stroke, StrokeId};
+use stonenote_core::{Canvas, Stroke, StrokeId, Tool};
 
 fn draw(c: &mut Canvas, x: f64) -> StrokeId {
     let id = c.contact(1, 1, [x, 2.], Some(0.), false).unwrap();
@@ -11,6 +11,35 @@ fn draw(c: &mut Canvas, x: f64) -> StrokeId {
 
 fn ids(c: &Canvas) -> Vec<StrokeId> {
     c.strokes().iter().map(Stroke::id).collect()
+}
+
+#[test]
+fn only_changes_to_existing_ink_invalidate_the_render_prefix() {
+    let mut c = Canvas::default();
+    let initial = c.edit_revision();
+    let first = draw(&mut c, 10.);
+    let second = draw(&mut c, 50.);
+    assert!(!c.recolor(&[first], c.strokes()[0].style().rgb));
+    c.set_tool(Tool::StrokeEraser { diameter_dip: 8 });
+    // Leave room for both the brush radius at full pressure and the eraser.
+    c.contact(2, 3, [-20., 2.], None, false);
+    assert_eq!(c.edit_revision(), initial);
+
+    c.contact(2, 4, [10., 2.], None, false);
+    let first_hit = c.edit_revision();
+    assert_ne!(first_hit, initial);
+    c.contact(2, 5, [50., 2.], None, false);
+    let second_hit = c.edit_revision();
+    assert_ne!(second_hit, first_hit);
+    c.end(2);
+    assert_eq!(c.edit_revision(), second_hit);
+    assert!(c.undo());
+    assert_eq!(ids(&c), [first, second]);
+    assert_ne!(c.edit_revision(), second_hit);
+    let restored = c.edit_revision();
+    assert!(c.redo());
+    assert!(c.strokes().is_empty());
+    assert_ne!(c.edit_revision(), restored);
 }
 
 #[test]

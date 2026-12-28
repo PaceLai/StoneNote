@@ -98,6 +98,7 @@ extern "C" fn sn_configure(s: &mut Session, options: &InkSettings, out: *mut u16
             scene.antialias = aa;
             s.dirty = true;
         }
+        s.canvas.set_gamma(options.gamma);
         Ok(0)
     })
 }

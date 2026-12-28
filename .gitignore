@@ -21,6 +21,9 @@ rustc-ice-*.txt
 .env.*
 !.env.example
 
+# Local handwriting samples
+/save-test/*.stonenote
+
 # Tablet Bench recordings
 /tablet-bench/experiments/
 /tablet-bench/*.csv

@@ -106,3 +106,77 @@ fn cached_writing_after_a_thousand_strokes() {
         );
     }
 }
+
+/// Keep the visible workload fixed while growing both document types.
+/// Timings include synchronous DX12 readback and are diagnostic only.
+#[test]
+#[ignore = "large DX12 workload"]
+fn hundred_thousand_strokes_with_recovery() {
+    use stonenote_core::{PageSize, storage::recovery::Journal};
+    let adapter =
+        pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
+    let mut scene = Scene::new(d, q, TextureFormat::Bgra8Unorm);
+    for paged in [false, true] {
+        scene.clear();
+        let mut c = if paged {
+            Canvas::paged(&[PageSize::new([512., 320.]).unwrap(); 1000]).unwrap()
+        } else {
+            Canvas::default()
+        };
+        let mut journal = Journal::default();
+        let mut pan = Vec::new();
+        let mut live = Vec::new();
+        for page in 0..1000 {
+            for i in 0..100 {
+                let y = page as f64 * 344. + 10. + (i / 10) as f64 * 30.;
+                for t in 0..32 {
+                    c.contact(
+                        1,
+                        t,
+                        [10. + (i % 10) as f64 * 50. + t as f64, y],
+                        Some(0.5),
+                        false,
+                    );
+                }
+                c.end(1);
+            }
+        }
+        let base = journal.capture(&mut c).unwrap();
+        for page in [0, 100, 200, 300, 999, 0, 100, 200, 300, 999] {
+            c.view.origin[1] = page as f64 * 344.;
+            let start = Instant::now();
+            snapshot(&mut scene, &c);
+            pan.push(start.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(scene.visible, 100);
+            assert!(scene.updated <= 3200);
+            assert_eq!(scene.plan.draws.len(), 100);
+            if paged {
+                assert_eq!(scene.meshes.len(), 100);
+            }
+        }
+        c.view.origin = [0.; 2];
+        snapshot(&mut scene, &c);
+        let mut pixels = vec![];
+        for i in 0..48 {
+            for k in 0..3 {
+                c.contact(2, 3 * i + k, [30. + (3 * i + k) as f64, 180.], None, false);
+            }
+            let start = Instant::now();
+            pixels = snapshot(&mut scene, &c);
+            if i >= 8 {
+                live.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            assert_eq!((scene.updated, scene.plan.draws.len()), (3, 1));
+        }
+        drop(base);
+        scene.clear();
+        assert_eq!(pixels, snapshot(&mut scene, &c));
+        pan.sort_by(f64::total_cmp);
+        live.sort_by(f64::total_cmp);
+        eprintln!(
+            "paged={paged} 100k strokes DX12 readback ms jump P50 {:.3} live P50 {:.3} P95 {:.3}",
+            pan[4], live[19], live[37]
+        );
+    }
+}
