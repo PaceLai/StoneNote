@@ -1,4 +1,7 @@
 use super::*;
+use stonenote_ink::Geometry;
+mod color;
+mod workload;
 
 #[test]
 fn offscreen_dx12_incremental_ink() {
@@ -6,38 +9,8 @@ fn offscreen_dx12_incremental_ink() {
         pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
     eprintln!("Adapter: {}", adapter.get_info().name);
     let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
-    let format = TextureFormat::Bgra8Unorm;
-    let pipeline = ink_pipeline(&d, format);
-    let size = Extent3d {
-        width: 64,
-        height: 64,
-        depth_or_array_layers: 1,
-    };
-    let target = d.create_texture(&TextureDescriptor {
-        label: None,
-        size,
-        format,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let view = target.create_view(&Default::default());
+    let mut scene = Scene::new(d, q, TextureFormat::Bgra8Unorm);
     let mut c = Canvas::default();
-    let mut mesh = Mesh {
-        live: true,
-        buffer: vertex_buffer(&d, SEGMENT_BYTES),
-        used: 0,
-        ink: Pipeline::default(),
-    };
-    let camera = vertex_buffer(&d, CAMERA_BYTES);
-    q.write_buffer(
-        &camera,
-        0,
-        bytemuck::cast_slice(&[[8.5f32, 16.5, 1., 64., 64., 0., 1.]; 6]),
-    );
     for (i, (pos, pressure)) in [
         ([8.5, 16.5], None),
         ([48.5, 16.5], None),
@@ -47,58 +20,12 @@ fn offscreen_dx12_incremental_ink() {
     .into_iter()
     .enumerate()
     {
-        let mut encoder = d.create_command_encoder(&Default::default());
         c.contact(1, i as u64, pos, pressure, false);
-        assert_eq!(
-            mesh.append(&d, &q, &mut encoder, &c.strokes()[0], Pipeline::default()),
-            1
-        );
-        assert_eq!(
-            mesh.append(&d, &q, &mut encoder, &c.strokes()[0], Pipeline::default()),
-            0
-        );
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::WHITE),
-                        store: StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_vertex_buffer(0, mesh.buffer.slice(..));
-            pass.set_vertex_buffer(1, camera.slice(..));
-            pass.draw(0..6, 0..mesh.used as u32);
-        }
-        let read = d.create_buffer(&BufferDescriptor {
-            label: None,
-            size: 64 * 256,
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &read,
-                layout: TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(256),
-                    rows_per_image: None,
-                },
-            },
-            size,
-        );
-        q.submit([encoder.finish()]);
-        let slice = read.slice(..);
-        slice.map_async(MapMode::Read, |result| result.unwrap());
-        d.poll(PollType::wait_indefinitely()).unwrap();
-        let pixels = slice.get_mapped_range().unwrap();
-        let blue = |x: usize, y: usize| pixels[y * 256 + x * 4];
+        let pixels = snapshot(&mut scene, &c);
+        assert_eq!(scene.updated, 1);
+        assert_eq!(pixels, snapshot(&mut scene, &c));
+        assert_eq!(scene.updated, 0);
+        let blue = |x: usize, y: usize| pixels[(y * W as usize + x) * 4];
         assert_eq!(blue(0, 0), 255);
         assert!(blue(8, 16) < 64);
         assert!((64..255).contains(&blue(8, 17)));
@@ -119,9 +46,19 @@ fn snapshot(scene: &mut Scene, c: &Canvas) -> Vec<u8> {
     snapshot_at(scene, c, None, 1.)
 }
 fn snapshot_at(scene: &mut Scene, c: &Canvas, cursor_dip: Option<[f64; 2]>, dpi: f64) -> Vec<u8> {
+    snapshot_size(scene, c, cursor_dip, dpi, W, H)
+}
+fn snapshot_size(
+    scene: &mut Scene,
+    c: &Canvas,
+    cursor_dip: Option<[f64; 2]>,
+    dpi: f64,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
     let size = Extent3d {
-        width: W,
-        height: H,
+        width,
+        height,
         depth_or_array_layers: 1,
     };
     let tex = scene.device.create_texture(&TextureDescriptor {
@@ -130,7 +67,7 @@ fn snapshot_at(scene: &mut Scene, c: &Canvas, cursor_dip: Option<[f64; 2]>, dpi:
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: TextureFormat::Bgra8Unorm,
+        format: scene.composite.format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
@@ -140,15 +77,15 @@ fn snapshot_at(scene: &mut Scene, c: &Canvas, cursor_dip: Option<[f64; 2]>, dpi:
         Target {
             view: &tex.create_view(&Default::default()),
             cursor_dip,
-            width: W,
-            height: H,
+            width,
+            height,
             dpi,
         },
     );
     let d = &scene.device;
     let read = d.create_buffer(&BufferDescriptor {
         label: None,
-        size: u64::from(W * H * 4),
+        size: u64::from(width * height * 4),
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -159,7 +96,7 @@ fn snapshot_at(scene: &mut Scene, c: &Canvas, cursor_dip: Option<[f64; 2]>, dpi:
             buffer: &read,
             layout: TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(W * 4),
+                bytes_per_row: Some(width * 4),
                 rows_per_image: None,
             },
         },
@@ -246,7 +183,7 @@ fn offscreen_envelope_matches_dense_disc_sweep_and_switches_without_reupload() {
     assert_eq!(c.geometry(), Geometry::Tangent);
     let tangent = snapshot(&mut scene, &c);
     assert_eq!(scene.updated, 4);
-    c.set_ink(c.ink(), Geometry::Projected);
+    c.set_algorithms(c.pressure(), Geometry::Projected);
     let old = snapshot(&mut scene, &c);
     assert_eq!(scene.updated, 0);
     if let Some(dir) = std::env::var_os("STONENOTE_CAPTURE_DIR") {
@@ -277,7 +214,7 @@ fn offscreen_envelope_matches_dense_disc_sweep_and_switches_without_reupload() {
         }
     }
     assert!(filled > 20);
-    c.set_ink(c.ink(), Geometry::Tangent);
+    c.set_algorithms(c.pressure(), Geometry::Tangent);
     assert_eq!(snapshot(&mut scene, &c), tangent);
     assert_eq!(scene.updated, 0);
     scene.antialias = false;
@@ -285,16 +222,10 @@ fn offscreen_envelope_matches_dense_disc_sweep_and_switches_without_reupload() {
     assert_eq!(scene.updated, 0);
     assert_ne!(hard, tangent);
     scene.antialias = true;
-    c.set_ink(
-        Pipeline {
-            pressure: stonenote_ink::Pressure::Gamma(2.),
-            ..c.ink()
-        },
-        c.geometry(),
-    );
+    c.set_algorithms(stonenote_ink::Pressure::Gamma(2.), c.geometry());
     assert_ne!(snapshot(&mut scene, &c), tangent);
     assert_eq!(scene.updated, 4);
-    c.set_ink(Pipeline::default(), c.geometry());
+    c.set_algorithms(stonenote_ink::Pressure::Linear, c.geometry());
     assert_eq!(snapshot(&mut scene, &c), tangent);
     assert_eq!(c.strokes()[0].samples(), raw);
     scene.clear();
@@ -311,6 +242,44 @@ fn offscreen_envelope_matches_dense_disc_sweep_and_switches_without_reupload() {
     tap.contact(1, 3, [81., 80.], Some(0.2), false);
     assert_eq!(snapshot(&mut scene, &tap), dot);
     assert_eq!(scene.updated, 2);
+}
+
+#[test]
+fn mixed_widths_cull_independently_and_color_edits_keep_cached_geometry() {
+    use stonenote_core::StrokeStyle;
+    use stonenote_ink::{Brush, Pressure};
+    let adapter =
+        pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
+    let mut scene = Scene::new(d, q, TextureFormat::Bgra8Unorm);
+    let mut c = Canvas::default();
+    for (width, x) in [(16., 25.), (1., 65.)] {
+        c.set_pen_style(StrokeStyle {
+            brush: Brush::Fixed { width },
+            ..Default::default()
+        });
+        c.contact(1, 1, [x, -4.5], None, false);
+        c.end(1);
+    }
+    let pixels = snapshot(&mut scene, &c);
+    assert_eq!((scene.visible, scene.updated), (1, 1));
+    assert!(pixels[25 * 4] < 64);
+    assert_eq!(pixels[65 * 4], 255);
+    c.set_pen_style(StrokeStyle::default());
+    c.contact(1, 2, [80., 80.], Some(0.5), false);
+    c.end(1);
+    snapshot(&mut scene, &c);
+    assert_eq!((scene.visible, scene.updated), (2, 1));
+    let ids = [c.strokes()[0].id(), c.strokes()[2].id()];
+    assert!(c.recolor(&ids, [255, 0, 0]));
+    snapshot(&mut scene, &c);
+    assert_eq!(scene.updated, 0);
+    assert!(c.undo());
+    snapshot(&mut scene, &c);
+    assert_eq!(scene.updated, 0);
+    c.set_algorithms(Pressure::Gamma(2.), c.geometry());
+    snapshot(&mut scene, &c);
+    assert_eq!(scene.updated, 1);
 }
 
 #[test]
@@ -398,13 +367,10 @@ fn area_eraser_renders_round_caps_live_and_reuses_unaffected_meshes() {
     let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
     let mut scene = Scene::new(d, q, TextureFormat::Bgra8Unorm);
     let mut c = Canvas::default();
-    c.set_ink(
-        Pipeline {
-            brush: stonenote_ink::Brush::Fixed { width: 10. },
-            ..Default::default()
-        },
-        Geometry::Tangent,
-    );
+    c.set_pen_style(stonenote_core::StrokeStyle {
+        brush: stonenote_ink::Brush::Fixed { width: 10. },
+        ..Default::default()
+    });
     for y in [50.5, 150.5] {
         c.contact(1, 1, [20.5, y], None, false);
         c.contact(1, 2, [450.5, y], None, false);

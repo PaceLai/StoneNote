@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
         queue = DispatcherQueue;
         SetupInkPanel();
         SetupTools();
+        SetupPalette();
         Title = "StoneNote  ·  0.0.9  ·  手写原型";
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
@@ -42,18 +43,23 @@ public sealed partial class MainWindow : Window
             // the messages it receives directly, without forwarding them here.
             var point = args.GetCurrentPoint(Host);
             if (point.Properties.IsHorizontalMouseWheel) return;
-            Tick(Command.Wheel, point.Position, point.Properties.MouseWheelDelta / 120.0);
+            Tick(Command.Wheel, point.Position.X, point.Position.Y, point.Properties.MouseWheelDelta / 120.0);
             args.Handled = true;
         };
         Root.SizeChanged += (_, _) =>
         {
             double width = Root.ActualWidth;
-            Hint.Visibility = width >= 1140 ? Visibility.Visible : Visibility.Collapsed;
-            GeometryGroup.Visibility = width >= 930 ? Visibility.Visible : Visibility.Collapsed;
-            BrushName.Visibility = width >= 780 ? Visibility.Visible : Visibility.Collapsed;
+            Hint.Visibility = width >= 1450 ? Visibility.Visible : Visibility.Collapsed;
+            GeometryGroup.Visibility = width >= 1260 ? Visibility.Visible : Visibility.Collapsed;
+            QuickColors.Visibility = width >= 1115 ? Visibility.Visible : Visibility.Collapsed;
+            ColorSummary.Visibility = width >= 950 ? Visibility.Visible : Visibility.Collapsed;
+            BrushName.Visibility = width >= 880 ? Visibility.Visible : Visibility.Collapsed;
             EraserLabel.Visibility = BrushName.Visibility;
-            ZoomOutButton.Visibility = ZoomInButton.Visibility = width >= 610 ? Visibility.Visible : Visibility.Collapsed;
-            InkButtonLabel.Visibility = width >= 690 ? Visibility.Visible : Visibility.Collapsed;
+            ZoomOutButton.Visibility = ZoomInButton.Visibility = width >= 730 ? Visibility.Visible : Visibility.Collapsed;
+            InkButtonLabel.Visibility = width >= 790 ? Visibility.Visible : Visibility.Collapsed;
+            ZoomDivider.Visibility = ResetZoomButton.Visibility = width >= 650 ? Visibility.Visible : Visibility.Collapsed;
+            InkButton.Visibility = DiagnosticsButton.Visibility = width >= 550 ? Visibility.Visible : Visibility.Collapsed;
+            PaletteDivider.Visibility = ActionDivider.Visibility = width >= 500 ? Visibility.Visible : Visibility.Collapsed;
         };
         Host.Loaded += (_, _) =>
         {
@@ -99,7 +105,14 @@ public sealed partial class MainWindow : Window
         var modifiers = ctrl ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None;
         if (shift) modifiers |= VirtualKeyModifiers.Shift;
         var shortcut = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
-        shortcut.Invoked += (_, args) => { args.Handled = true; action(); };
+        shortcut.Invoked += (_, args) =>
+        {
+            // B/E are also hex digits. Leave text editing and undo to the picker.
+            if (ColorEditor.Visibility == Visibility.Visible &&
+                FocusManager.GetFocusedElement(Root.XamlRoot) is Microsoft.UI.Xaml.Controls.TextBox) return;
+            args.Handled = true;
+            action();
+        };
         Root.KeyboardAccelerators.Add(shortcut);
     }
 
@@ -152,7 +165,7 @@ public sealed partial class MainWindow : Window
         Warning.Text = "画布启动或渲染失败  ·  " + error;
         Notice.Visibility = Visibility.Visible;
     }
-    private void Tick(Command command = Command.Frame, Point anchor = default, double steps = 0)
+    private void Tick(Command command = Command.Frame, double x = 0, double y = 0, double steps = 0)
     {
         if (closed || failed || busy || session == 0) return;
         busy = true;
@@ -160,7 +173,7 @@ public sealed partial class MainWindow : Window
         {
             text[0] = 0;
             if (settingsChanged && !ApplyInkSettings()) return;
-            int result = sn_tick(session, command, in layout, anchor.X, anchor.Y, steps, out double zoom, text);
+            int result = sn_tick(session, command, in layout, x, y, steps, out double zoom, text);
             if (result < 0) { Fail(Message()); return; }
             var flags = (FrameFlags)result;
             if ((flags & FrameFlags.Retry) != 0 && !retry.IsEnabled) retry.Start();
@@ -195,6 +208,8 @@ public sealed partial class MainWindow : Window
         else
         {
             InkPanel.Visibility = Visibility.Collapsed;
+            BrushPanel.Visibility = Visibility.Collapsed;
+            ClosePalette();
             Diagnostics.Visibility = Visibility.Visible;
             RefreshStats();
             statsTimer.Start();

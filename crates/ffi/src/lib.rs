@@ -5,9 +5,9 @@ use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
 };
-use stonenote_core::{Canvas, Point, StrokeId, Tool};
+use stonenote_core::{Canvas, Point, Stroke, StrokeId, Tool};
 mod settings;
-use stonenote_ink::Pipeline;
+use stonenote_ink::{Brush, Pipeline};
 use stonenote_platform_win::dx12::Renderer;
 use stonenote_platform_win::input::{Area, Event, Input, Mapping, Sample, Wake, hz, now};
 
@@ -38,13 +38,15 @@ impl Series {
 #[derive(Default)]
 struct Pressure {
     stroke: Option<StrokeId>,
+    brush: Brush,
     latest: Option<(i32, (i32, i32), f64)>,
     extrema: Option<(i32, i32)>,
 }
 impl Pressure {
-    fn push(&mut self, stroke: StrokeId, reading: Option<(i32, (i32, i32), f64)>) {
-        if self.stroke != Some(stroke) {
-            self.stroke = Some(stroke);
+    fn push(&mut self, stroke: &Stroke, reading: Option<(i32, (i32, i32), f64)>) {
+        if self.stroke != Some(stroke.id()) {
+            self.stroke = Some(stroke.id());
+            self.brush = stroke.style().brush;
             self.extrema = None;
         }
         self.latest = reading;
@@ -53,10 +55,15 @@ impl Pressure {
             self.extrema = Some((low.min(raw), high.max(raw)));
         }
     }
-    fn summary(&self, pipeline: Pipeline) -> String {
+    fn summary(&self, pressure: stonenote_ink::Pressure) -> String {
         if self.stroke.is_none() {
             return "压感读数    等待落笔".into();
         }
+        let pipeline = Pipeline {
+            brush: self.brush,
+            pressure,
+            ..Default::default()
+        };
         let mut result = match self.latest {
             Some((raw, (min, max), p)) => format!(
                 "最近落墨    HID {raw}    ({min}–{max})\n原始 {:.2}%    映射 {:.2}%\n文档笔宽    {:.3}",
@@ -187,19 +194,24 @@ impl Session {
                         }
                         if s.contact && !s.cancelled {
                             let pressure = s.normalized();
-                            if let Some(stroke) = c.contact(
+                            if c.contact(
                                 id,
                                 if s.qpc == 0 { p.recv } else { s.qpc },
                                 s.pos,
                                 pressure,
                                 pan,
-                            ) {
+                            )
+                            .is_some()
+                            {
                                 let reading = s
                                     .pressure
                                     .zip(s.range)
                                     .zip(pressure)
                                     .map(|((raw, range), p)| (raw, range, p));
-                                m.pressure.push(stroke, reading);
+                                m.pressure.push(
+                                    c.strokes().last().expect("just wrote a stroke"),
+                                    reading,
+                                );
                             }
                             self.dirty = true;
                         } else {
@@ -319,6 +331,9 @@ impl Session {
                     c.set_tool(tool);
                 }
             }
+            // Consume queued samples with the old style first. No redraw:
+            // neither the active stroke nor completed ink changes color.
+            14 => settings::set_pen_color(c, args)?,
             _ => (),
         }
         // Hover, leaving the canvas, resizing the eraser and switching back to
@@ -339,7 +354,7 @@ impl Session {
             "{}  ·  DX12\nPointer Raw  ·  线程 {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n读取错误    {}\n{}",
             self.gpu.adapter,
             m.thread,
-            m.pressure.summary(self.canvas.ink()),
+            m.pressure.summary(self.canvas.pressure()),
             m.rate(),
             m.fps(),
             m.callbacks,
@@ -470,23 +485,33 @@ mod tests {
     fn pressure_panel_preserves_short_peaks_and_resets_for_next_stroke() {
         let mut p = Pressure::default();
         let mut canvas = Canvas::default();
-        let mut tap = || {
-            let id = canvas.contact(1, 1, [0.; 2], None, false).unwrap();
+        let tap = |canvas: &mut Canvas| {
+            canvas.contact(1, 1, [0.; 2], None, false).unwrap();
             canvas.end(1);
-            id
         };
-        let first = tap();
+        tap(&mut canvas);
+        let first = &canvas.strokes()[0];
         for raw in [100, 8000, 200] {
             p.push(first, Some((raw, (0, 8191), raw as f64 / 8191.0)));
         }
         assert_eq!(p.extrema, Some((100, 8000)));
-        assert!(p.summary(Pipeline::default()).contains("HID 200"));
-        p.push(tap(), Some((4096, (1, 8191), 0.5)));
+        assert!(p.summary(canvas.pressure()).contains("HID 200"));
+        tap(&mut canvas);
+        p.push(&canvas.strokes()[1], Some((4096, (1, 8191), 0.5)));
         assert_eq!(p.extrema, Some((4096, 4096)));
-        assert!(p.summary(Pipeline::default()).contains("6.600"));
-        p.push(tap(), None);
+        assert!(p.summary(canvas.pressure()).contains("6.600"));
+        tap(&mut canvas);
+        p.push(&canvas.strokes()[2], None);
         assert_eq!(p.extrema, None);
-        assert!(p.summary(Pipeline::default()).contains("1.89"));
+        assert!(p.summary(canvas.pressure()).contains("1.89"));
+        canvas.set_pen_style(stonenote_core::StrokeStyle {
+            brush: Brush::Fixed { width: 5. },
+            ..Default::default()
+        });
+        assert!(p.summary(canvas.pressure()).contains("1.89"));
+        tap(&mut canvas);
+        p.push(&canvas.strokes()[3], None);
+        assert!(p.summary(canvas.pressure()).contains("5.00"));
     }
     #[test]
     fn nearest_rank() {

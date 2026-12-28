@@ -1,7 +1,7 @@
-use crate::{Point, RawSample, View};
+use crate::{Point, RawSample, StrokeStyle, View};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use stonenote_ink::{Geometry, Pipeline, Segment, Span, Sweep};
+use stonenote_ink::{Brush, Geometry, Pipeline, Pressure, Segment, Span, Sweep};
 
 /// Process-local identity. Never reuse a discarded redo branch's cache key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,14 +22,16 @@ enum Source {
 
 pub struct Stroke {
     id: StrokeId,
+    style: StrokeStyle,
     source: Source,
     min: Point,
     max: Point,
 }
 impl Stroke {
-    fn new(pos: Point) -> Self {
+    fn new(pos: Point, style: StrokeStyle) -> Self {
         Self {
             id: StrokeId::next(),
+            style,
             source: Source::Owned(vec![]),
             min: pos,
             max: pos,
@@ -37,6 +39,23 @@ impl Stroke {
     }
     pub fn id(&self) -> StrokeId {
         self.id
+    }
+    pub fn style(&self) -> StrokeStyle {
+        self.style
+    }
+    pub(super) fn swap_rgb(&mut self, rgb: &mut [u8; 3]) {
+        std::mem::swap(&mut self.style.rgb, rgb);
+    }
+    /// Only geometry inputs belong in the mesh cache key.
+    pub fn pipeline(&self, pressure: Pressure) -> Pipeline {
+        Pipeline {
+            brush: self.style.brush,
+            pressure: match self.style.brush {
+                Brush::Fixed { .. } => Pressure::Linear,
+                Brush::PressurePen { .. } => pressure,
+            },
+            ..Default::default()
+        }
     }
     fn path(&self) -> (&[RawSample], Span) {
         match &self.source {
@@ -88,6 +107,7 @@ impl Stroke {
                     let (min, max) = span.bounds(raw);
                     Stroke {
                         id: StrokeId::next(),
+                        style: self.style,
                         source: Source::Shared(Arc::clone(raw), span),
                         min,
                         max,
@@ -106,11 +126,17 @@ impl Stroke {
         };
         points.push(ink)
     }
-    pub fn visible(&self, v: View, size: Point, max_radius: f64) -> bool {
-        let pad = max_radius * v.zoom + 1.;
-        let a = v.screen(self.min);
-        let b = v.screen(self.max);
-        (0..2).all(|i| a[i] <= size[i] + pad && b[i] >= -pad)
+    /// Conservative outline in DIPs. Rasterization adds its own pixel margin.
+    pub fn screen_bounds(&self, v: View) -> [Point; 2] {
+        let r = self.style.brush.max_radius() * v.zoom;
+        [
+            v.screen(self.min).map(|x| x - r),
+            v.screen(self.max).map(|x| x + r),
+        ]
+    }
+    pub fn visible(&self, v: View, size: Point) -> bool {
+        let [a, b] = self.screen_bounds(v);
+        (0..2).all(|i| a[i] <= size[i] + 1. && b[i] >= -1.)
     }
 }
 
@@ -121,38 +147,44 @@ pub(super) struct Document {
 }
 
 impl Document {
+    pub fn edit_revision(&self) -> u64 {
+        self.history.edit_revision
+    }
     pub fn strokes(&self) -> &[Stroke] {
         &self.strokes
     }
 
-    pub fn write(&mut self, sample: RawSample, begin: bool) -> StrokeId {
-        if begin {
-            self.history.appended(self.strokes.len());
-            self.strokes.push(Stroke::new(sample.pos));
-        }
+    pub fn begin_stroke(&mut self, pos: Point, style: StrokeStyle) {
+        self.history.appended(self.strokes.len());
+        self.strokes.push(Stroke::new(pos, style));
+    }
+
+    pub fn write(&mut self, sample: RawSample) -> StrokeId {
         let stroke = self.strokes.last_mut().expect("an active pen has a stroke");
         stroke.push(sample);
         stroke.id()
     }
 
-    pub fn erase(&mut self, sweep: Sweep, ink: Pipeline, geometry: Geometry) {
-        let pad = ink.brush.max_radius();
+    pub fn recolor(&mut self, ids: &[StrokeId], rgb: [u8; 3]) -> bool {
+        self.history.recolor(&mut self.strokes, ids, rgb)
+    }
+
+    pub fn erase(&mut self, sweep: Sweep, pressure: Pressure, geometry: Geometry) {
         self.history.erase(&mut self.strokes, |s| {
-            if !sweep.overlaps_bounds(s.min, s.max, pad) {
+            if !sweep.overlaps_bounds(s.min, s.max, s.style.brush.max_radius()) {
                 return false;
             }
             let (raw, span) = s.path();
-            span.segments(raw, ink, 0)
+            span.segments(raw, s.pipeline(pressure), 0)
                 .any(|segment| sweep.hits(segment, geometry))
         });
     }
 
-    pub fn cut(&mut self, sweep: Sweep, ink: Pipeline, geometry: Geometry) {
-        let pad = ink.brush.max_radius();
+    pub fn cut(&mut self, sweep: Sweep, pressure: Pressure, geometry: Geometry) {
         let mut changes = Vec::new();
         for (i, stroke) in self.strokes.iter_mut().enumerate() {
-            if sweep.overlaps_bounds(stroke.min, stroke.max, pad)
-                && let Some(pieces) = stroke.cut(sweep, ink, geometry)
+            if sweep.overlaps_bounds(stroke.min, stroke.max, stroke.style.brush.max_radius())
+                && let Some(pieces) = stroke.cut(sweep, stroke.pipeline(pressure), geometry)
             {
                 changes.push((i, pieces));
             }

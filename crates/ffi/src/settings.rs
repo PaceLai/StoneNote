@@ -1,5 +1,34 @@
 use super::{Session, guard};
+use stonenote_core::{BlendMode, Canvas, StrokeStyle};
 use stonenote_ink::{Brush, Geometry, Pipeline, Pressure};
+
+/// Command 14 uses the existing numeric command ABI. Decode all three
+/// values before updating the next pen, independent of the current tool.
+pub(super) fn set_pen_color(
+    canvas: &mut Canvas,
+    [rgb, opacity, blend]: [f64; 3],
+) -> Result<(), String> {
+    if !(0.0..=0xffffff as f64).contains(&rgb)
+        || rgb.fract() != 0.
+        || !(0.0..=255.).contains(&opacity)
+        || opacity.fract() != 0.
+    {
+        return Err("颜色或不透明度超出范围".into());
+    }
+    let blend = match blend {
+        0. => BlendMode::Normal,
+        1. => BlendMode::Multiply,
+        _ => return Err("未知颜色混合模式".into()),
+    };
+    let [_, r, g, b] = (rgb as u32).to_be_bytes();
+    canvas.set_pen_style(StrokeStyle {
+        rgb: [r, g, b],
+        opacity: opacity as u8,
+        blend,
+        ..canvas.pen_style()
+    });
+    Ok(())
+}
 
 // Matches Native.InkSettings. Validate the entire snapshot before applying it.
 #[repr(C)]
@@ -58,8 +87,14 @@ extern "C" fn sn_configure(s: &mut Session, options: &InkSettings, out: *mut u16
     guard(out, -1, || {
         let (ink, geometry, aa) = options.decode()?;
         let scene = &mut s.gpu.scene;
-        if (s.canvas.ink(), s.canvas.geometry(), scene.antialias) != (ink, geometry, aa) {
-            s.canvas.set_ink(ink, geometry);
+        s.canvas.set_pen_style(StrokeStyle {
+            brush: ink.brush,
+            ..s.canvas.pen_style()
+        });
+        if (s.canvas.pressure(), s.canvas.geometry(), scene.antialias)
+            != (ink.pressure, geometry, aa)
+        {
+            s.canvas.set_algorithms(ink.pressure, geometry);
             scene.antialias = aa;
             s.dirty = true;
         }
@@ -69,6 +104,63 @@ extern "C" fn sn_configure(s: &mut Session, options: &InkSettings, out: *mut u16
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn color_command_is_atomic_and_latched_on_next_down() {
+        let mut c = Canvas::default();
+        let style = StrokeStyle {
+            brush: Brush::Fixed { width: 7.5 },
+            ..Default::default()
+        };
+        c.set_pen_style(style);
+        let id = c.contact(1, 1, [1.; 2], None, false);
+        set_pen_color(&mut c, [0xffe000 as f64, 166., 1.]).unwrap();
+        assert_eq!(c.contact(1, 2, [2.; 2], None, false), id);
+        c.end(1);
+        assert_eq!(c.strokes()[0].style(), style);
+        let marker = StrokeStyle {
+            rgb: [255, 224, 0],
+            opacity: 166,
+            blend: BlendMode::Multiply,
+            ..style
+        };
+        assert_eq!(c.pen_style(), marker);
+        for invalid in [
+            [f64::NAN, 255., 0.],
+            [-1., 255., 0.],
+            [0x1000000 as f64, 255., 0.],
+            [1.5, 255., 0.],
+            [0., f64::INFINITY, 1.],
+            [0., 256., 0.],
+            [0., 1.2, 0.],
+            [0., 10., 2.],
+        ] {
+            assert!(set_pen_color(&mut c, invalid).is_err());
+            assert_eq!(c.pen_style(), marker);
+        }
+        c.contact(1, 3, [3.; 2], None, false);
+        c.end(1);
+        assert_eq!(c.strokes()[1].style(), marker);
+        assert!(c.undo());
+        let revision = c.edit_revision();
+        set_pen_color(&mut c, [0x171c24 as f64, 255., 0.]).unwrap();
+        assert_eq!(c.pen_style(), style);
+        assert_eq!(c.edit_revision(), revision);
+        assert!(c.redo());
+        assert_eq!(c.strokes()[1].style(), marker);
+    }
+
+    #[test]
+    fn changing_pen_color_does_not_end_an_eraser_gesture() {
+        let mut c = Canvas::default();
+        let tool = stonenote_core::Tool::AreaEraser { diameter_dip: 10 };
+        c.set_tool(tool);
+        c.contact(1, 1, [0.; 2], None, false);
+        set_pen_color(&mut c, [0x0152fa as f64, 77., 0.]).unwrap();
+        assert_eq!(c.pen_style().rgb, [1, 82, 250]);
+        assert_eq!(c.tool(), tool);
+        assert!(c.is_erasing(1));
+        assert!(!c.can_undo());
+    }
     const BASE: InkSettings = InkSettings {
         brush: 0,
         pressure: 0,

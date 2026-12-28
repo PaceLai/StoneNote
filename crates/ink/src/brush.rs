@@ -1,5 +1,9 @@
 use crate::Point;
 
+// Fraction of the width range, after pressure mapping. Preserves the
+// original 1.89-unit mouse width for the default 0.6..12.6 pen.
+const MISSING_PRESSURE_FRACTION: f64 = 0.1075;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrushPoint {
     pub pos: Point,
@@ -24,11 +28,11 @@ impl Brush {
         match self {
             Self::Fixed { width } => width as f32,
             Self::PressurePen { min, max } => {
-                pressure.map_or(1.89, |p| min + (max - min) * p) as f32
+                (min + (max - min) * pressure.unwrap_or(MISSING_PRESSURE_FRACTION)) as f32
             }
         }
     }
     pub fn max_radius(self) -> f64 {
-        0.5 * f64::from(self.width(Some(1.)).max(self.width(None)))
+        0.5 * f64::from(self.width(Some(1.)))
     }
 }

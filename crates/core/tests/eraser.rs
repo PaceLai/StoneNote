@@ -1,5 +1,5 @@
-use stonenote_core::{Canvas, Point, Stroke, StrokeId, Tool};
-use stonenote_ink::{Brush, Geometry, Pipeline};
+use stonenote_core::{Canvas, Point, Stroke, StrokeId, StrokeStyle, Tool};
+use stonenote_ink::{Brush, Geometry, Pressure};
 
 const ERASER: Tool = Tool::StrokeEraser { diameter_dip: 10 };
 
@@ -102,7 +102,7 @@ fn undo_mid_sweep_suppresses_tail_and_empty_erase_preserves_redo() {
 }
 
 #[test]
-fn current_brush_controls_hits_without_changing_recorded_results() {
+fn changing_the_pen_does_not_change_old_hits_or_recorded_results() {
     let mut c = Canvas::default();
     c.contact(1, 1, [-100., 0.], Some(0.), false);
     c.contact(1, 2, [100., 0.], Some(0.), false);
@@ -112,18 +112,19 @@ fn current_brush_controls_hits_without_changing_recorded_results() {
     c.contact(1, 3, [0., 9.], None, false);
     c.end(1);
     assert_eq!(c.strokes().len(), 1);
-    c.set_ink(
-        Pipeline {
-            brush: Brush::Fixed { width: 10. },
-            ..Default::default()
-        },
-        Geometry::Projected,
-    );
+    c.set_pen_style(StrokeStyle {
+        brush: Brush::Fixed { width: 10. },
+        ..Default::default()
+    });
+    c.set_algorithms(Pressure::Linear, Geometry::Projected);
     c.contact(1, 4, [0., 9.], None, false);
+    c.end(1);
+    assert_eq!(c.strokes().len(), 1);
+    c.contact(1, 5, [0., 5.], None, false);
     c.end(1);
     assert!(c.strokes().is_empty());
     assert!(c.undo());
-    c.set_ink(Pipeline::default(), Geometry::Tangent);
+    c.set_algorithms(Pressure::Linear, Geometry::Tangent);
     assert_eq!(c.strokes()[0].samples(), original);
     assert!(c.redo());
     assert!(c.strokes().is_empty());

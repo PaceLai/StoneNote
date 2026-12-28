@@ -1,12 +1,15 @@
+mod composite;
 mod cursor;
+mod plan;
 use std::collections::HashMap;
+use std::ops::Range;
 use stonenote_core::{Canvas, Stroke, StrokeId};
-use stonenote_ink::{Geometry, Pipeline};
+use stonenote_ink::Pipeline;
+use wgpu::*;
 // Two local discs + their common tangent, independent of zoom and display mode.
 const SEGMENT_BYTES: u64 = 8 * 4;
 const CAMERA_ROW: u64 = 7 * 4;
 const CAMERA_BYTES: u64 = 6 * CAMERA_ROW;
-use wgpu::*;
 
 fn vertex_buffer(d: &Device, bytes: u64) -> Buffer {
     d.create_buffer(&BufferDescriptor {
@@ -71,67 +74,6 @@ impl Mesh {
     }
 }
 
-fn ink_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
-    let shader = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("StoneNote ink"),
-        source: ShaderSource::Wgsl(
-            concat!(
-                include_str!("shaders/vertex.wgsl"),
-                "\n",
-                include_str!("shaders/geometry.wgsl"),
-                "\n",
-                include_str!("shaders/raster.wgsl")
-            )
-            .into(),
-        ),
-    });
-    // Min combines overlapping edges without making repeated samples darker.
-    let blend = BlendComponent {
-        src_factor: BlendFactor::One,
-        dst_factor: BlendFactor::One,
-        operation: BlendOperation::Min,
-    };
-    device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("Linear pressure pen"),
-        layout: None,
-        vertex: VertexState {
-            module: &shader,
-            entry_point: Some("vertex"),
-            compilation_options: Default::default(),
-            buffers: &[
-                Some(VertexBufferLayout {
-                    array_stride: SEGMENT_BYTES,
-                    step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,6=>Float32x2],
-                }),
-                Some(VertexBufferLayout {
-                    array_stride: CAMERA_ROW,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![2=>Float32x2,3=>Float32,4=>Float32x2,5=>Float32x2],
-                }),
-            ],
-        },
-        fragment: Some(FragmentState {
-            module: &shader,
-            entry_point: Some("ink"),
-            compilation_options: Default::default(),
-            targets: &[Some(ColorTargetState {
-                format,
-                blend: Some(BlendState {
-                    color: blend,
-                    alpha: BlendComponent::REPLACE,
-                }),
-                write_mask: ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        multisample: Default::default(),
-        depth_stencil: None,
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
 pub struct Target<'a> {
     pub view: &'a TextureView,
     pub cursor_dip: Option<stonenote_core::Point>,
@@ -139,27 +81,51 @@ pub struct Target<'a> {
     pub height: u32,
     pub dpi: f64,
 }
+fn upload(d: &Device, q: &Queue, buffer: &mut Buffer, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if buffer.size() < bytes.len() as u64 {
+        *buffer = vertex_buffer(d, bytes.len().next_power_of_two() as u64);
+    }
+    q.write_buffer(buffer, 0, bytes);
+}
+
+#[derive(Default)]
+struct Cache {
+    key: Option<plan::Key>,
+    completed: usize,
+    visible: usize,
+    mask: Option<(StrokeId, usize)>,
+}
+
 pub struct Scene {
     cursor: cursor::Cursor,
     device: Device,
     queue: Queue,
-    pipeline: RenderPipeline,
+    composite: composite::Composite,
+    layers: Option<composite::Layers>,
+    cache: Cache,
+    plan: plan::Plan,
     meshes: HashMap<StrokeId, Mesh>,
     cameras: Buffer,
+    quads: Buffer,
     pub visible: usize,
     pub updated: usize,
     pub antialias: bool,
 }
 impl Scene {
     pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Self {
-        let pipeline = ink_pipeline(&device, format);
-        let cameras = vertex_buffer(&device, 4096);
         Self {
             cursor: cursor::Cursor::new(&device, format),
+            composite: composite::Composite::new(&device, format),
+            cameras: vertex_buffer(&device, 4096),
+            quads: vertex_buffer(&device, 1024),
             device,
             queue,
-            pipeline,
-            cameras,
+            layers: None,
+            cache: Cache::default(),
+            plan: plan::Plan::default(),
             meshes: HashMap::new(),
             visible: 0,
             updated: 0,
@@ -167,91 +133,152 @@ impl Scene {
         }
     }
     pub fn clear(&mut self) {
-        self.meshes.clear()
+        self.meshes.clear();
+        self.cache = Cache::default();
     }
-    pub fn render(&mut self, c: &Canvas, target: Target<'_>) {
-        let Target {
-            view,
-            cursor_dip,
-            width: w,
-            height: h,
-            dpi,
-        } = target;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
 
-        let mut cameras = vec![];
-        let mut visible = vec![];
-        self.updated = 0;
-        // Keep the document's draw order independent of cache keys. Retain
-        // offscreen buffers but release ink that left the document.
-        for s in c.strokes() {
-            if !s.visible(
-                c.view,
-                [w as f64 / dpi, h as f64 / dpi],
-                c.ink().brush.max_radius(),
-            ) {
-                if let Some(mesh) = self.meshes.get_mut(&s.id()) {
-                    mesh.live = true;
+    fn prepare(&mut self, c: &Canvas, key: plan::Key, encoder: &mut CommandEncoder) -> bool {
+        if self.layers.as_ref().is_none_or(|l| l.size != key.size) {
+            self.layers = Some(self.composite.layers(&self.device, key.size));
+        }
+        if !self.meshes.is_empty() && self.cache.key.is_none_or(|old| !old.same_prefix(key)) {
+            // Camera and algorithm changes never discard stroke identities.
+            for s in c.strokes() {
+                if let Some(m) = self.meshes.get_mut(&s.id()) {
+                    m.live = true;
                 }
-                continue;
             }
+            self.meshes.retain(|_, m| std::mem::take(&mut m.live));
+        }
+        let rebuild = self.cache.key != Some(key);
+        if rebuild {
+            self.cache = Cache {
+                key: Some(key),
+                ..Default::default()
+            };
+        }
+        self.plan
+            .prepare(c, key, self.cache.completed, self.cache.mask);
+        self.updated = 0;
+        for draw in &self.plan.draws {
+            let s = &c.strokes()[draw.index];
+            let ink = s.pipeline(c.pressure());
             let mesh = self.meshes.entry(s.id()).or_insert_with(|| Mesh {
-                live: true,
+                live: false,
                 buffer: vertex_buffer(&self.device, 1024),
                 used: 0,
-                ink: c.ink(),
+                ink,
             });
-            self.updated += mesh.append(&self.device, &self.queue, &mut encoder, s, c.ink());
-            mesh.live = true;
-            visible.push(s.id());
-            let [x, y] = c.view.screen(s.origin());
-            cameras.push(
-                [[
-                    (x * dpi) as f32,
-                    (y * dpi) as f32,
-                    (c.view.zoom * dpi) as f32,
-                    w as f32,
-                    h as f32,
-                    match c.geometry() {
-                        Geometry::Projected => 0.,
-                        Geometry::Tangent => 1.,
-                    },
-                    f32::from(self.antialias),
-                ]; 6],
-            );
+            self.updated += mesh.append(&self.device, &self.queue, encoder, s, ink);
         }
-        self.meshes.retain(|_, mesh| std::mem::take(&mut mesh.live));
-        self.visible = visible.len();
-        if !visible.is_empty() {
-            let data = bytemuck::cast_slice(&cameras);
-            if self.cameras.size() < data.len() as u64 {
-                self.cameras = vertex_buffer(&self.device, data.len().next_power_of_two() as u64);
-            }
-            self.queue.write_buffer(&self.cameras, 0, data);
-        }
+        upload(
+            &self.device,
+            &self.queue,
+            &mut self.cameras,
+            bytemuck::cast_slice(&self.plan.cameras),
+        );
+        upload(
+            &self.device,
+            &self.queue,
+            &mut self.quads,
+            bytemuck::cast_slice(&self.plan.quads),
+        );
+        self.visible = self.cache.visible + self.plan.draws.len();
+        self.cache.visible = self.visible - usize::from(self.plan.live);
+        self.cache.completed = c.completed_count();
+        self.cache.mask = if self.plan.live {
+            let s = &c.strokes()[self.cache.completed];
+            Some((s.id(), s.point_count()))
+        } else {
+            None
+        };
+        rebuild
+    }
 
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::WHITE),
-                        store: StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            for (i, id) in visible.into_iter().enumerate() {
-                let mesh = &self.meshes[&id];
-                pass.set_vertex_buffer(0, mesh.buffer.slice(..));
-                pass.set_vertex_buffer(1, self.cameras.slice(i as u64 * CAMERA_BYTES..));
-                pass.draw(0..6, 0..mesh.used as u32);
+    fn cover(&self, encoder: &mut CommandEncoder, layers: &composite::Layers, page: Range<usize>) {
+        let first = &self.plan.draws[page.start];
+        let load = if first.first_segment > 0 {
+            // A retained page is always a single stroke.
+            if first.first_segment == self.meshes[&first.id].used as u32 {
+                return;
             }
-            self.cursor
-                .draw(&mut pass, &self.queue, c.tool(), cursor_dip, [w, h], dpi);
+            LoadOp::Load
+        } else {
+            LoadOp::Clear(Color::TRANSPARENT)
+        };
+        let mut pass = composite::pass(encoder, &layers.mask, load);
+        pass.set_pipeline(&self.composite.coverage);
+        for i in page {
+            let draw = &self.plan.draws[i];
+            let mesh = &self.meshes[&draw.id];
+            let [x, y, w, h] = draw.scissor;
+            // Geometry outside the viewport must not leak into adjacent slots.
+            pass.set_scissor_rect(x, y, w, h);
+            pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+            pass.set_vertex_buffer(1, self.cameras.slice(i as u64 * CAMERA_BYTES..));
+            pass.draw(0..6, draw.first_segment..mesh.used as u32);
+        }
+    }
+
+    fn compose(&self, pass: &mut RenderPass<'_>, layers: &composite::Layers, page: Range<usize>) {
+        pass.set_vertex_buffer(0, self.quads.slice(..));
+        let mut i = page.start;
+        while i < page.end {
+            let start = i;
+            let mode = self.plan.draws[i].blend;
+            i += 1;
+            while i < page.end && self.plan.draws[i].blend == mode {
+                i += 1;
+            }
+            self.composite
+                .paint(pass, layers, mode, start as u32..i as u32);
+        }
+    }
+
+    pub fn render(&mut self, c: &Canvas, target: Target<'_>) {
+        let size = [target.width, target.height];
+        let key = plan::Key::new(c, size, target.dpi, self.antialias);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let rebuild = self.prepare(c, key, &mut encoder);
+        let layers = self.layers.as_ref().unwrap();
+        let n = self.plan.pages.len() - usize::from(self.plan.live);
+        let (history, live) = self.plan.pages.split_at(n);
+        if rebuild && history.is_empty() {
+            drop(composite::pass(
+                &mut encoder,
+                &layers.history,
+                LoadOp::Clear(Color::WHITE),
+            ));
+        }
+        for (i, page) in history.iter().enumerate() {
+            self.cover(&mut encoder, layers, page.clone());
+            let load = if rebuild && i == 0 {
+                LoadOp::Clear(Color::WHITE)
+            } else {
+                LoadOp::Load
+            };
+            let mut pass = composite::pass(&mut encoder, &layers.history, load);
+            self.compose(&mut pass, layers, page.clone());
+        }
+        if let Some(page) = live.first() {
+            self.cover(&mut encoder, layers, page.clone());
+        }
+        {
+            // No COPY_DST requirement on the swap chain. Neither the live
+            // color nor the cursor is ever baked into the history twice.
+            let mut pass = composite::pass(&mut encoder, target.view, LoadOp::Clear(Color::WHITE));
+            self.composite.restore(&mut pass, layers);
+            if let Some(page) = live.first() {
+                self.compose(&mut pass, layers, page.clone());
+            }
+            self.cursor.draw(
+                &mut pass,
+                &self.queue,
+                c.tool(),
+                target.cursor_dip,
+                size,
+                target.dpi,
+            );
         }
         self.queue.submit([encoder.finish()]);
     }

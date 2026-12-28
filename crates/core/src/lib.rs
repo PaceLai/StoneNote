@@ -4,9 +4,35 @@ mod document;
 mod history;
 mod viewport;
 pub use document::{Stroke, StrokeId};
-use stonenote_ink::{Geometry, Pipeline, Sweep};
+use stonenote_ink::{Brush, Geometry, Pressure, Sweep};
 pub use stonenote_ink::{Point, RawSample};
 pub use viewport::View;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+}
+
+/// Concrete, unpremultiplied channels. No palette or renderer references.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeStyle {
+    pub brush: Brush,
+    pub rgb: [u8; 3],
+    pub opacity: u8,
+    pub blend: BlendMode,
+}
+impl Default for StrokeStyle {
+    fn default() -> Self {
+        Self {
+            brush: Brush::default(),
+            rgb: [23, 28, 36],
+            opacity: 255,
+            blend: BlendMode::Normal,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -36,7 +62,8 @@ pub struct Canvas {
     views: Vec<(u64, View)>,
     document: document::Document,
     tool: Tool,
-    ink: Pipeline,
+    pen_style: StrokeStyle,
+    pressure: Pressure,
     geometry: Geometry,
     last_erase: Option<(Point, View)>,
     suppressed: Option<u64>,
@@ -71,13 +98,21 @@ impl Canvas {
         self.tool
     }
 
-    /// Shared geometry inputs for hit testing and rendering.
-    pub fn set_ink(&mut self, ink: Pipeline, geometry: Geometry) {
-        self.ink = ink;
+    /// Changing the pen affects only the next stroke, even during contact.
+    pub fn set_pen_style(&mut self, style: StrokeStyle) {
+        self.pen_style = style;
+    }
+    pub fn pen_style(&self) -> StrokeStyle {
+        self.pen_style
+    }
+
+    /// Global experiments shared by hit testing and rendering.
+    pub fn set_algorithms(&mut self, pressure: Pressure, geometry: Geometry) {
+        self.pressure = pressure;
         self.geometry = geometry;
     }
-    pub fn ink(&self) -> Pipeline {
-        self.ink
+    pub fn pressure(&self) -> Pressure {
+        self.pressure
     }
     pub fn geometry(&self) -> Geometry {
         self.geometry
@@ -110,6 +145,14 @@ impl Canvas {
     pub fn strokes(&self) -> &[Stroke] {
         self.document.strokes()
     }
+    /// Only a contact with the pen can still extend the last stroke.
+    pub fn completed_count(&self) -> usize {
+        self.strokes().len() - usize::from(self.active.is_some() && self.tool == Tool::Pen)
+    }
+    /// Document-local revision of non-append edits, including undo/redo.
+    pub fn edit_revision(&self) -> u64 {
+        self.document.edit_revision()
+    }
     pub fn can_undo(&self) -> bool {
         self.document.can_undo()
     }
@@ -128,6 +171,14 @@ impl Canvas {
     pub fn clear(&mut self) -> bool {
         self.finish_for_edit();
         self.document.clear()
+    }
+    /// One history step. An empty or unchanged selection never interrupts writing.
+    pub fn recolor(&mut self, ids: &[StrokeId], rgb: [u8; 3]) -> bool {
+        if !self.document.recolor(ids, rgb) {
+            return false;
+        }
+        self.finish_for_edit();
+        true
     }
     pub fn undo(&mut self) -> bool {
         self.finish_for_edit();
@@ -185,20 +236,20 @@ impl Canvas {
                 radius: f64::from(diameter_dip) * 0.5 / view.zoom,
             };
             if matches!(self.tool, Tool::AreaEraser { .. }) {
-                self.document.cut(sweep, self.ink, self.geometry);
+                self.document.cut(sweep, self.pressure, self.geometry);
             } else {
-                self.document.erase(sweep, self.ink, self.geometry);
+                self.document.erase(sweep, self.pressure, self.geometry);
             }
             return None;
         }
-        Some(self.document.write(
-            RawSample {
-                pos,
-                time,
-                pressure,
-            },
-            begin,
-        ))
+        if begin {
+            self.document.begin_stroke(pos, self.pen_style);
+        }
+        Some(self.document.write(RawSample {
+            pos,
+            time,
+            pressure,
+        }))
     }
 }
 #[cfg(test)]
@@ -237,8 +288,8 @@ mod tests {
         c.contact(1, 3, [-1e10; 2], None, true);
         c.zoom(4, [50.; 2], 64.);
         c.contact(1, 5, [50.125; 2], None, false);
-        assert!(!c.strokes()[0].visible(c.view, [100.; 2], 6.3));
-        assert!(c.strokes()[1].visible(c.view, [100.; 2], 6.3));
+        assert!(!c.strokes()[0].visible(c.view, [100.; 2]));
+        assert!(c.strokes()[1].visible(c.view, [100.; 2]));
         assert_eq!(c.view.screen(c.strokes()[1].samples()[0].pos), [50.125; 2]);
         c.clear();
         assert!(c.strokes().is_empty());

@@ -80,14 +80,22 @@ public sealed partial class MainWindow
         return true;
     }
 
-    private void ResetInkSettings(object sender, RoutedEventArgs args)
+    private void ResetBrush(object sender, RoutedEventArgs args)
     {
         editing = true;
-        BrushChoice.SelectedIndex = PressureChoice.SelectedIndex = 0;
-        GeometryChoice.SelectedIndex = 1;
+        BrushChoice.SelectedIndex = 0;
         LightWidth.Value = 0.6;
         HeavyWidth.Value = 12.6;
         FixedWidth.Value = 2;
+        editing = false;
+        SettingsChanged();
+    }
+
+    private void ResetInkSettings(object sender, RoutedEventArgs args)
+    {
+        editing = true;
+        PressureChoice.SelectedIndex = 0;
+        GeometryChoice.SelectedIndex = 1;
         Exponent.Value = 1.6;
         SmoothingEdges.IsOn = true;
         editing = false;
@@ -96,10 +104,17 @@ public sealed partial class MainWindow
 
     private void SwitchGeometry() => GeometryChoice.SelectedIndex = 1 - GeometryChoice.SelectedIndex;
 
-    private void ToggleInkPanel(object sender, RoutedEventArgs args)
+    private void ToggleInkPanel(object sender, RoutedEventArgs args) => ToggleSettings(InkPanel);
+    private void ToggleBrushPanel(object sender, RoutedEventArgs args) => ToggleSettings(BrushPanel);
+
+    private void ToggleSettings(FrameworkElement panel)
     {
         statsTimer.Stop();
         Diagnostics.Visibility = Visibility.Collapsed;
-        InkPanel.Visibility = InkPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        var open = panel.Visibility != Visibility.Visible;
+        ClosePalette();
+        if (open && panel == PalettePanel) PalettePanel.Visibility = Visibility.Visible;
+        InkPanel.Visibility = open && panel == InkPanel ? Visibility.Visible : Visibility.Collapsed;
+        BrushPanel.Visibility = open && panel == BrushPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 }

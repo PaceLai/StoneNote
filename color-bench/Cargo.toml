@@ -1,0 +1,15 @@
+[package]
+name = "stonenote-color-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+stonenote-ink = { path = "../crates/ink" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan"] }
+bytemuck = "1"
+pollster = "0.4"
+png = "=0.18.1"

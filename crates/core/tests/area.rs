@@ -1,17 +1,14 @@
-use stonenote_core::{Canvas, Point, Stroke, StrokeId, Tool};
-use stonenote_ink::{Brush, Geometry, Pipeline, Pressure, Segment};
+use stonenote_core::{Canvas, Point, Stroke, StrokeId, StrokeStyle, Tool};
+use stonenote_ink::{Brush, Geometry, Pressure, Segment};
 
 const AREA: Tool = Tool::AreaEraser { diameter_dip: 4 };
 
 fn fixed(width: f64) -> Canvas {
     let mut c = Canvas::default();
-    c.set_ink(
-        Pipeline {
-            brush: Brush::Fixed { width },
-            ..Default::default()
-        },
-        Geometry::Tangent,
-    );
+    c.set_pen_style(StrokeStyle {
+        brush: Brush::Fixed { width },
+        ..Default::default()
+    });
     c
 }
 fn draw(c: &mut Canvas, points: &[Point]) {
@@ -34,7 +31,7 @@ fn ids(c: &Canvas) -> Vec<StrokeId> {
 fn segments(c: &Canvas, index: usize) -> Vec<Segment> {
     let s = &c.strokes()[index];
     let mut result = vec![];
-    s.for_each_segment(c.ink(), 0, |seg| result.push(seg));
+    s.for_each_segment(s.pipeline(c.pressure()), 0, |seg| result.push(seg));
     assert_eq!(result.len(), s.point_count());
     assert_eq!(result[0].start, result[0].end);
     assert_eq!(result[0].start.pos, s.origin());
@@ -155,12 +152,11 @@ fn multi_hit_sweep_recuts_pieces_and_restores_order_in_one_step() {
 #[test]
 fn pressure_is_mapped_before_interpolation_and_redo_keeps_cut_parameters() {
     let mut c = Canvas::default();
-    let ink = Pipeline {
-        pressure: Pressure::Gamma(2.),
+    c.set_pen_style(StrokeStyle {
         brush: Brush::PressurePen { min: 2., max: 12. },
         ..Default::default()
-    };
-    c.set_ink(ink, Geometry::Tangent);
+    });
+    c.set_algorithms(Pressure::Gamma(2.), Geometry::Tangent);
     draw(&mut c, &[[0., 0.], [100., 0.]]);
     cut(&mut c, &[[50., 0.]]);
     let left = 47. / 1.05;
@@ -169,11 +165,12 @@ fn pressure_is_mapped_before_interpolation_and_redo_keeps_cut_parameters() {
     close(ends(&c, 1), [right, 100.]);
     assert!((f64::from(segments(&c, 0)[1].end.width) - (2. + 0.1 * left)).abs() < 1e-5);
     assert!(c.undo());
-    c.set_ink(fixed(4.).ink(), Geometry::Projected);
+    c.set_pen_style(fixed(4.).pen_style());
+    c.set_algorithms(Pressure::Linear, Geometry::Projected);
     assert!(c.redo());
     close(ends(&c, 0), [0., left]);
     close(ends(&c, 1), [right, 100.]);
-    assert_eq!(segments(&c, 0)[1].end.width, 4.);
+    assert!((f64::from(segments(&c, 0)[1].end.width) - (2. + 0.1 * left)).abs() < 1e-5);
 }
 
 #[test]
@@ -196,21 +193,22 @@ fn event_zoom_no_camera_bridge_and_mode_switch_suppresses_contact_tail() {
 #[test]
 fn projected_join_requires_visible_contact_and_stationary_pressure_can_be_trimmed() {
     let mut c = Canvas::default();
-    let ink = Pipeline {
+    let style = StrokeStyle {
         brush: Brush::PressurePen { min: 2., max: 14. },
         ..Default::default()
     };
-    c.set_ink(ink, Geometry::Projected);
+    c.set_pen_style(style);
+    c.set_algorithms(Pressure::Linear, Geometry::Projected);
     draw(&mut c, &[[0., 0.], [10., 0.]]);
     let original = ids(&c);
     c.zoom(2, [0.; 2], 20.);
     cut(&mut c, &[[60., 66.]]);
     assert_eq!(ids(&c), original);
-    c.set_ink(ink, Geometry::Tangent);
+    c.set_algorithms(Pressure::Linear, Geometry::Tangent);
     cut(&mut c, &[[60., 66.]]);
     assert_eq!(c.strokes().len(), 2);
     let mut c = Canvas::default();
-    c.set_ink(ink, Geometry::Tangent);
+    c.set_pen_style(style);
     draw(&mut c, &[[0., 0.], [0., 0.]]);
     cut(&mut c, &[[6., 0.]]);
     assert_eq!(c.strokes().len(), 1);
