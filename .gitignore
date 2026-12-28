@@ -24,3 +24,6 @@ rustc-ice-*.txt
 # Tablet Bench recordings
 /tablet-bench/experiments/
 /tablet-bench/*.csv
+
+# Mouse Bench Python cache
+/mouse-bench/__pycache__/

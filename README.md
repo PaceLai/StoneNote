@@ -1,6 +1,6 @@
 # StoneNote · Windows 手写原型
 
-[Windows 构建说明](#实现与构建) · [开发交接](docs/windows-prototype-handoff.md) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md) · [彩色合成实验](color-bench/README.md)
+[Windows 构建说明](#实现与构建) · [开发交接](docs/windows-prototype-handoff.md) · [技术设计](docs/technical-design.md) · [Tablet Bench](tablet-bench/README.md) · [鼠标输入实验](mouse-bench/README.md) · [彩色合成实验](color-bench/README.md)
 
 在白色无限画布上用手写笔或鼠标书写，支持整笔擦除、区域擦除、撤销和重做。默认使用压感测试笔和外公切线几何，可切换等宽笔。工具栏支持常用色和自定义颜色，可分别设置普通笔与荧光笔的不透明度。
 
