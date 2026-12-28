@@ -17,7 +17,9 @@ internal static class Native
         internal int Brush, Pressure, Geometry, Antialias;
         internal double Minimum, Maximum, Fixed, Gamma;
     }
-    internal enum Command { Frame, ZoomOut, ZoomIn, Reset, Clear, Cancel, Redraw, Wheel }
+    internal enum Command { Frame, ZoomOut, ZoomIn, Reset, Clear, Cancel, Redraw, Wheel, Undo, Redo, ResetStats, Pen, StrokeEraser, AreaEraser }
+    [Flags]
+    internal enum FrameFlags { Retry = 1, CanUndo = 2, CanRedo = 4 }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     internal delegate void Wake();
 

@@ -58,8 +58,9 @@ extern "C" fn sn_configure(s: &mut Session, options: &InkSettings, out: *mut u16
     guard(out, -1, || {
         let (ink, geometry, aa) = options.decode()?;
         let scene = &mut s.gpu.scene;
-        if (scene.ink, scene.geometry, scene.antialias) != (ink, geometry, aa) {
-            (scene.ink, scene.geometry, scene.antialias) = (ink, geometry, aa);
+        if (s.canvas.ink(), s.canvas.geometry(), scene.antialias) != (ink, geometry, aa) {
+            s.canvas.set_ink(ink, geometry);
+            scene.antialias = aa;
             s.dirty = true;
         }
         Ok(0)

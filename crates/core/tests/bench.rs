@@ -33,11 +33,11 @@ fn tablet_bench_baseline() {
         }
     }
     assert_eq!(
-        (batches, remaining, received.len(), c.strokes.len()),
+        (batches, remaining, received.len(), c.strokes().len()),
         (1120, 0, 1734, 2)
     );
     let actual: Vec<_> = c
-        .strokes
+        .strokes()
         .iter()
         .flat_map(|s| s.samples().iter().map(|p| (p.time, p.pos, p.pressure)))
         .collect();

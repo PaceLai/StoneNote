@@ -5,7 +5,7 @@ use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
 };
-use stonenote_core::{Canvas, Point};
+use stonenote_core::{Canvas, Point, StrokeId, Tool};
 mod settings;
 use stonenote_ink::Pipeline;
 use stonenote_platform_win::dx12::Renderer;
@@ -37,14 +37,14 @@ impl Series {
 // Key by actual stroke so a hover or a pan cannot overwrite the last reading.
 #[derive(Default)]
 struct Pressure {
-    stroke: usize,
+    stroke: Option<StrokeId>,
     latest: Option<(i32, (i32, i32), f64)>,
     extrema: Option<(i32, i32)>,
 }
 impl Pressure {
-    fn push(&mut self, stroke: usize, reading: Option<(i32, (i32, i32), f64)>) {
-        if self.stroke != stroke {
-            self.stroke = stroke;
+    fn push(&mut self, stroke: StrokeId, reading: Option<(i32, (i32, i32), f64)>) {
+        if self.stroke != Some(stroke) {
+            self.stroke = Some(stroke);
             self.extrema = None;
         }
         self.latest = reading;
@@ -54,7 +54,7 @@ impl Pressure {
         }
     }
     fn summary(&self, pipeline: Pipeline) -> String {
-        if self.stroke == 0 {
+        if self.stroke.is_none() {
             return "压感读数    等待落笔".into();
         }
         let mut result = match self.latest {
@@ -150,14 +150,16 @@ struct Session {
     area: Area,
     dpi: f64,
     anchor: Option<Point>,
+    cursor: Option<Point>,
     log: Vec<Record>,
     stats: Metrics,
     dirty: bool,
 }
 impl Session {
-    fn tick(&mut self, op: i32, area: Area, dpi: f64, wheel: [f64; 3]) -> Result<i32, String> {
+    fn tick(&mut self, op: i32, area: Area, dpi: f64, args: [f64; 3]) -> Result<i32, String> {
         let t = now();
         let c = &mut self.canvas;
+        let old_cursor = (c.tool(), self.cursor);
         let m = &mut self.stats;
         let mut batches = 0;
         let mut latest = None;
@@ -177,6 +179,7 @@ impl Session {
                     }
                     for s in rows {
                         self.anchor = Some(s.pos);
+                        self.cursor = (!pan && !s.cancelled).then_some(s.pos);
                         m.sample(&s);
                         let id = s.pointer as u64;
                         if s.down {
@@ -184,20 +187,19 @@ impl Session {
                         }
                         if s.contact && !s.cancelled {
                             let pressure = s.normalized();
-                            c.contact(
+                            if let Some(stroke) = c.contact(
                                 id,
                                 if s.qpc == 0 { p.recv } else { s.qpc },
                                 s.pos,
                                 pressure,
                                 pan,
-                            );
-                            if !pan {
+                            ) {
                                 let reading = s
                                     .pressure
                                     .zip(s.range)
                                     .zip(pressure)
                                     .map(|((raw, range), p)| (raw, range, p));
-                                m.pressure.push(c.strokes.len(), reading);
+                                m.pressure.push(stroke, reading);
                             }
                             self.dirty = true;
                         } else {
@@ -211,9 +213,16 @@ impl Session {
                         }
                     }
                 }
+                Event::Hover(pos) => self.cursor = pos,
                 Event::Mouse(pos, pan, up) => {
+                    self.cursor = (!pan).then_some(pos);
                     self.anchor = Some(pos);
                     if up {
+                        // Windows may coalesce the final mouse move into button-up.
+                        if !pan && c.is_erasing(u64::MAX) {
+                            c.contact(u64::MAX, p.recv, pos, None, false);
+                            self.dirty = true;
+                        }
                         c.end(u64::MAX)
                     } else {
                         c.contact(u64::MAX, p.recv, pos, None, pan);
@@ -226,10 +235,12 @@ impl Session {
                     self.dirty = true
                 }
                 Event::Cancel => {
+                    self.cursor = None;
                     c.cancel();
                     m.last = None;
                 }
                 Event::Error(e) => {
+                    self.cursor = None;
                     c.cancel();
                     m.last = None;
                     m.errors += 1;
@@ -263,35 +274,64 @@ impl Session {
                 c.zoom(now(), self.anchor.unwrap_or(center), zoom);
                 self.dirty = true;
             }
-            4 => {
-                c.clear();
-                self.gpu.clear();
-                self.log.clear();
-                self.anchor = None;
-                *m = Metrics {
-                    thread: m.thread,
-                    ..Default::default()
-                };
-                self.dirty = true
-            }
+            4 => self.dirty |= c.clear(),
             5 => {
+                self.cursor = None;
                 c.cancel();
                 m.last = None
             }
             6 => self.dirty = true,
             7 => {
-                let [x, y, steps] = wheel;
+                let [x, y, steps] = args;
                 self.anchor = Some([x, y]);
                 c.zoom(now(), [x, y], c.view.zoom * 1.15f64.powf(steps));
                 self.dirty = true
             }
+            8 => self.dirty |= c.undo(),
+            9 => self.dirty |= c.redo(),
+            10 => {
+                self.log.clear();
+                *m = Metrics {
+                    thread: m.thread,
+                    ..Default::default()
+                };
+            }
+            11..=13 => {
+                let tool = if op == 11 {
+                    Tool::Pen
+                } else {
+                    let diameter = args[2];
+                    if !(4.0..=128.0).contains(&diameter) || diameter.fract() != 0.0 {
+                        return Err("橡皮直径应为 4 到 128 之间的整数".into());
+                    }
+                    let diameter_dip = diameter as u16;
+                    if op == 13 {
+                        Tool::AreaEraser { diameter_dip }
+                    } else {
+                        Tool::StrokeEraser { diameter_dip }
+                    }
+                };
+                if tool != c.tool() {
+                    if matches!(c.tool(), Tool::Pen) || matches!(tool, Tool::Pen) {
+                        self.cursor = None;
+                        self.input.preview(tool != Tool::Pen);
+                    }
+                    c.set_tool(tool);
+                }
+            }
             _ => (),
         }
-        if self.dirty && self.gpu.draw(c, dpi)? {
+        // Hover, leaving the canvas, resizing the eraser and switching back to
+        // the pen can all change the overlay without changing the document.
+        if old_cursor.0 != Tool::Pen || c.tool() != Tool::Pen {
+            self.dirty |= old_cursor != (c.tool(), self.cursor);
+        }
+        if self.dirty && self.gpu.draw(c, dpi, self.cursor)? {
             m.frame(t);
             self.dirty = false
         }
-        Ok(self.dirty as i32)
+        // Positive result bits mirror Native.FrameFlags. Only bit 0 needs a retry.
+        Ok(i32::from(self.dirty) | (i32::from(c.can_undo()) << 1) | (i32::from(c.can_redo()) << 2))
     }
     fn info(&self) -> String {
         let m = &self.stats;
@@ -299,7 +339,7 @@ impl Session {
             "{}  ·  DX12\nPointer Raw  ·  线程 {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n读取错误    {}\n{}",
             self.gpu.adapter,
             m.thread,
-            m.pressure.summary(self.gpu.scene.ink),
+            m.pressure.summary(self.canvas.ink()),
             m.rate(),
             m.fps(),
             m.callbacks,
@@ -316,7 +356,7 @@ impl Session {
             m.frames.quantiles(),
             m.peak,
             self.gpu.scene.visible,
-            self.canvas.strokes.len(),
+            self.canvas.strokes().len(),
             self.gpu.scene.updated,
             m.errors,
             m.last_error
@@ -382,6 +422,7 @@ extern "C" fn sn_open(
             area,
             dpi: l.dpi,
             anchor: None,
+            cursor: None,
             canvas: Canvas::default(),
             log: vec![],
             stats: Metrics::default(),
@@ -428,15 +469,22 @@ mod tests {
     #[test]
     fn pressure_panel_preserves_short_peaks_and_resets_for_next_stroke() {
         let mut p = Pressure::default();
+        let mut canvas = Canvas::default();
+        let mut tap = || {
+            let id = canvas.contact(1, 1, [0.; 2], None, false).unwrap();
+            canvas.end(1);
+            id
+        };
+        let first = tap();
         for raw in [100, 8000, 200] {
-            p.push(1, Some((raw, (0, 8191), raw as f64 / 8191.0)));
+            p.push(first, Some((raw, (0, 8191), raw as f64 / 8191.0)));
         }
         assert_eq!(p.extrema, Some((100, 8000)));
         assert!(p.summary(Pipeline::default()).contains("HID 200"));
-        p.push(2, Some((4096, (1, 8191), 0.5)));
+        p.push(tap(), Some((4096, (1, 8191), 0.5)));
         assert_eq!(p.extrema, Some((4096, 4096)));
         assert!(p.summary(Pipeline::default()).contains("6.600"));
-        p.push(3, None);
+        p.push(tap(), None);
         assert_eq!(p.extrema, None);
         assert!(p.summary(Pipeline::default()).contains("1.89"));
     }

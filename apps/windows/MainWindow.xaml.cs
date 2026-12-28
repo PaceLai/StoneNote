@@ -32,7 +32,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         queue = DispatcherQueue;
         SetupInkPanel();
-        Title = "StoneNote  ·  0.0.5  ·  压感测试";
+        SetupTools();
+        Title = "StoneNote  ·  0.0.9  ·  手写原型";
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
@@ -44,9 +45,19 @@ public sealed partial class MainWindow : Window
             Tick(Command.Wheel, point.Position, point.Properties.MouseWheelDelta / 120.0);
             args.Handled = true;
         };
-        Root.SizeChanged += (_, _) => Hint.Visibility = Root.ActualWidth > 860 ? Visibility.Visible : Visibility.Collapsed;
+        Root.SizeChanged += (_, _) =>
+        {
+            double width = Root.ActualWidth;
+            Hint.Visibility = width >= 1140 ? Visibility.Visible : Visibility.Collapsed;
+            GeometryGroup.Visibility = width >= 930 ? Visibility.Visible : Visibility.Collapsed;
+            BrushName.Visibility = width >= 780 ? Visibility.Visible : Visibility.Collapsed;
+            EraserLabel.Visibility = BrushName.Visibility;
+            ZoomOutButton.Visibility = ZoomInButton.Visibility = width >= 610 ? Visibility.Visible : Visibility.Collapsed;
+            InkButtonLabel.Visibility = width >= 690 ? Visibility.Visible : Visibility.Collapsed;
+        };
         Host.Loaded += (_, _) =>
         {
+            Root.Focus(FocusState.Programmatic);
             Root.XamlRoot.Changed += (_, _) => UpdateLayout();
             UpdateLayout();
         };
@@ -72,6 +83,9 @@ public sealed partial class MainWindow : Window
         Shortcut(VirtualKey.F12, () => ToggleStats(this, null!));
         Shortcut(VirtualKey.F11, () => AppWindow.SetPresenter(AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
             ? AppWindowPresenterKind.Default : AppWindowPresenterKind.FullScreen));
+        Shortcut(VirtualKey.Z, Undo, true);
+        Shortcut(VirtualKey.Y, Redo, true);
+        Shortcut(VirtualKey.Z, Redo, true, true);
         Shortcut(VirtualKey.Number0, () => Tick(Command.Reset), true);
         Shortcut(VirtualKey.NumberPad0, () => Tick(Command.Reset), true);
         foreach (var key in new[]{VirtualKey.Add, (VirtualKey)187})
@@ -80,9 +94,11 @@ public sealed partial class MainWindow : Window
             Shortcut(key, () => Tick(Command.ZoomOut), true);
     }
 
-    private void Shortcut(VirtualKey key, Action action, bool ctrl = false)
+    private void Shortcut(VirtualKey key, Action action, bool ctrl = false, bool shift = false)
     {
-        var shortcut = new KeyboardAccelerator { Key = key, Modifiers = ctrl ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None };
+        var modifiers = ctrl ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None;
+        if (shift) modifiers |= VirtualKeyModifiers.Shift;
+        var shortcut = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         shortcut.Invoked += (_, args) => { args.Handled = true; action(); };
         Root.KeyboardAccelerators.Add(shortcut);
     }
@@ -146,14 +162,19 @@ public sealed partial class MainWindow : Window
             if (settingsChanged && !ApplyInkSettings()) return;
             int result = sn_tick(session, command, in layout, anchor.X, anchor.Y, steps, out double zoom, text);
             if (result < 0) { Fail(Message()); return; }
-            if (result > 0 && !retry.IsEnabled) retry.Start();
+            var flags = (FrameFlags)result;
+            if ((flags & FrameFlags.Retry) != 0 && !retry.IsEnabled) retry.Start();
+            bool canUndo = (flags & FrameFlags.CanUndo) != 0;
+            bool canRedo = (flags & FrameFlags.CanRedo) != 0;
+            if (UndoButton.IsEnabled != canUndo) UndoButton.IsEnabled = canUndo;
+            if (RedoButton.IsEnabled != canRedo) RedoButton.IsEnabled = canRedo;
             if (zoom != lastZoom) { ZoomLabel.Text = $"{zoom * 100:0}%"; lastZoom = zoom; }
             if (text[0] != 0 && Notice.Visibility != Visibility.Visible)
             {
                 Warning.Text = "笔输入异常  ·  " + Message();
                 Notice.Visibility = Visibility.Visible;
             }
-            if (command == Command.Clear) Notice.Visibility = Visibility.Collapsed;
+            if (command == Command.ResetStats) Notice.Visibility = Visibility.Collapsed;
         }
         finally { busy = false; }
     }
@@ -183,6 +204,15 @@ public sealed partial class MainWindow : Window
     private void ZoomOut(object sender, RoutedEventArgs args) => Tick(Command.ZoomOut);
     private void ZoomIn(object sender, RoutedEventArgs args) => Tick(Command.ZoomIn);
     private void ResetZoom(object sender, RoutedEventArgs args) => Tick(Command.Reset);
+    private void Undo() { Disarm(); Tick(Command.Undo); }
+    private void Redo() { Disarm(); Tick(Command.Redo); }
+    private void UndoClick(object sender, RoutedEventArgs args) => Undo();
+    private void RedoClick(object sender, RoutedEventArgs args) => Redo();
+    private void ResetStatsClick(object sender, RoutedEventArgs args)
+    {
+        Tick(Command.ResetStats);
+        RefreshStats();
+    }
     private void Disarm() { confirmTimer.Stop(); ClearLabel.Text = "清空"; }
     private void ClearClick(object sender, RoutedEventArgs args)
     {

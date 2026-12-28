@@ -1,15 +1,45 @@
 //! Document units equal DIPs at 100%. All view changes are timestamped in the
 //! same monotonic clock as samples, including changes between two history rows.
 mod document;
+mod history;
 mod viewport;
-pub use document::Stroke;
+pub use document::{Stroke, StrokeId};
+use stonenote_ink::{Geometry, Pipeline, Sweep};
 pub use stonenote_ink::{Point, RawSample};
 pub use viewport::View;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Pen,
+    StrokeEraser {
+        diameter_dip: u16,
+    },
+    AreaEraser {
+        diameter_dip: u16,
+    },
+}
+impl Tool {
+    pub fn eraser_diameter(self) -> Option<u16> {
+        match self {
+            Self::Pen => None,
+            Self::StrokeEraser { diameter_dip } | Self::AreaEraser { diameter_dip } => {
+                Some(diameter_dip)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Canvas {
     pub view: View,
     views: Vec<(u64, View)>,
-    pub strokes: Vec<Stroke>,
+    document: document::Document,
+    tool: Tool,
+    ink: Pipeline,
+    geometry: Geometry,
+    last_erase: Option<(Point, View)>,
+    suppressed: Option<u64>,
     active: Option<u64>,
     pan: Option<(u64, Point)>,
 }
@@ -31,24 +61,98 @@ impl Canvas {
         self.view.origin = std::array::from_fn(|i| w[i] - anchor[i] / self.view.zoom);
         self.changed(t)
     }
-    pub fn cancel(&mut self) {
+    pub fn set_tool(&mut self, tool: Tool) {
+        if self.tool != tool {
+            self.finish_for_edit();
+            self.tool = tool;
+        }
+    }
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// Shared geometry inputs for hit testing and rendering.
+    pub fn set_ink(&mut self, ink: Pipeline, geometry: Geometry) {
+        self.ink = ink;
+        self.geometry = geometry;
+    }
+    pub fn ink(&self) -> Pipeline {
+        self.ink
+    }
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    fn finish_contact(&mut self) {
         self.active = None;
+        self.last_erase = None;
+        self.document.finish();
+    }
+    pub fn cancel(&mut self) {
+        self.finish_contact();
+        self.suppressed = None;
         self.pan = None;
     }
+    pub fn is_erasing(&self, id: u64) -> bool {
+        self.active == Some(id) && self.last_erase.is_some()
+    }
     pub fn end(&mut self, id: u64) {
+        if self.suppressed == Some(id) {
+            self.suppressed = None;
+        }
         if self.active == Some(id) {
-            self.active = None
+            self.finish_contact();
         }
         if self.pan.is_some_and(|p| p.0 == id) {
             self.pan = None
         }
     }
-    pub fn clear(&mut self) {
-        *self = Self::default();
+    pub fn strokes(&self) -> &[Stroke] {
+        self.document.strokes()
     }
-    pub fn contact(&mut self, id: u64, time: u64, p: Point, pressure: Option<f64>, pan: bool) {
+    pub fn can_undo(&self) -> bool {
+        self.document.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.document.can_redo()
+    }
+
+    // An edit while the pen is down ends that stroke. Remaining contact
+    // packets must not create a new stroke and invalidate redo before pen-up.
+    fn finish_for_edit(&mut self) {
+        if let Some(id) = self.active {
+            self.finish_contact();
+            self.suppressed = Some(id);
+        }
+    }
+    pub fn clear(&mut self) -> bool {
+        self.finish_for_edit();
+        self.document.clear()
+    }
+    pub fn undo(&mut self) -> bool {
+        self.finish_for_edit();
+        self.document.undo()
+    }
+    pub fn redo(&mut self) -> bool {
+        if !self.can_redo() {
+            return false;
+        }
+        self.finish_for_edit();
+        self.document.redo()
+    }
+    pub fn contact(
+        &mut self,
+        id: u64,
+        time: u64,
+        p: Point,
+        pressure: Option<f64>,
+        pan: bool,
+    ) -> Option<StrokeId> {
+        if self.suppressed == Some(id) {
+            return None;
+        }
         if pan {
-            self.active = None;
+            self.finish_contact();
             if let Some((old, last)) = self.pan
                 && old == id
             {
@@ -58,20 +162,43 @@ impl Canvas {
                 self.changed(time);
             }
             self.pan = Some((id, p));
-            return;
+            return None;
         }
         self.pan = None;
-        let pos = self.at(time).world(p);
-        if self.active != Some(id) {
-            self.strokes.push(Stroke::new(pos));
-            self.active = Some(id)
+        let view = self.at(time);
+        let pos = view.world(p);
+        let begin = self.active != Some(id);
+        if begin {
+            self.finish_contact();
         }
-        self.strokes.last_mut().unwrap().push(RawSample {
-            pos,
-
-            time,
-            pressure,
-        });
+        self.active = Some(id);
+        if let Some(diameter_dip) = self.tool.eraser_diameter() {
+            // A camera jump must not create an eraser path across the page.
+            let start = self
+                .last_erase
+                .filter(|(_, previous)| *previous == view)
+                .map_or(pos, |(point, _)| point);
+            self.last_erase = Some((pos, view));
+            let sweep = Sweep {
+                start,
+                end: pos,
+                radius: f64::from(diameter_dip) * 0.5 / view.zoom,
+            };
+            if matches!(self.tool, Tool::AreaEraser { .. }) {
+                self.document.cut(sweep, self.ink, self.geometry);
+            } else {
+                self.document.erase(sweep, self.ink, self.geometry);
+            }
+            return None;
+        }
+        Some(self.document.write(
+            RawSample {
+                pos,
+                time,
+                pressure,
+            },
+            begin,
+        ))
     }
 }
 #[cfg(test)]
@@ -84,9 +211,9 @@ mod tests {
         c.zoom(3, [10., 20.], 2.);
         c.contact(1, 2, [12., 20.], None, false);
         c.contact(1, 4, [14., 20.], None, false);
-        assert_eq!(c.strokes.len(), 1);
-        assert_eq!(c.strokes[0].samples()[1].pos, [12., 20.]);
-        assert_eq!(c.strokes[0].samples()[2].pos, [12., 20.]);
+        assert_eq!(c.strokes().len(), 1);
+        assert_eq!(c.strokes()[0].samples()[1].pos, [12., 20.]);
+        assert_eq!(c.strokes()[0].samples()[2].pos, [12., 20.]);
         assert_eq!(c.view.world([10., 20.]), [10., 20.]);
     }
     #[test]
@@ -97,10 +224,10 @@ mod tests {
         }
         c.cancel();
         c.contact(1, 3, [3., 4.], None, false);
-        assert_eq!(c.strokes.len(), 2);
-        assert_eq!(c.strokes[0].samples().len(), 2);
-        assert!(c.strokes[0].samples()[0].pressure < c.strokes[0].samples()[1].pressure);
-        assert_eq!(c.strokes[1].samples().len(), 1);
+        assert_eq!(c.strokes().len(), 2);
+        assert_eq!(c.strokes()[0].samples().len(), 2);
+        assert!(c.strokes()[0].samples()[0].pressure < c.strokes()[0].samples()[1].pressure);
+        assert_eq!(c.strokes()[1].samples().len(), 1);
     }
     #[test]
     fn distant_pan_and_cull() {
@@ -110,10 +237,10 @@ mod tests {
         c.contact(1, 3, [-1e10; 2], None, true);
         c.zoom(4, [50.; 2], 64.);
         c.contact(1, 5, [50.125; 2], None, false);
-        assert!(!c.strokes[0].visible(c.view, [100.; 2], 6.3));
-        assert!(c.strokes[1].visible(c.view, [100.; 2], 6.3));
-        assert_eq!(c.view.screen(c.strokes[1].samples()[0].pos), [50.125; 2]);
+        assert!(!c.strokes()[0].visible(c.view, [100.; 2], 6.3));
+        assert!(c.strokes()[1].visible(c.view, [100.; 2], 6.3));
+        assert_eq!(c.view.screen(c.strokes()[1].samples()[0].pos), [50.125; 2]);
         c.clear();
-        assert!(c.strokes.is_empty());
+        assert!(c.strokes().is_empty());
     }
 }

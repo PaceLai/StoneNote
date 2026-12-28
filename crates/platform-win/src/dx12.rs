@@ -1,4 +1,4 @@
-use stonenote_core::Canvas;
+use stonenote_core::{Canvas, Point};
 use stonenote_render::{Scene, Target};
 use wgpu::*;
 pub struct Renderer {
@@ -60,10 +60,12 @@ impl Renderer {
             self.surface.configure(&self.device, &self.config);
         }
     }
-    pub fn clear(&mut self) {
-        self.scene.clear();
-    }
-    pub fn draw(&mut self, c: &Canvas, dpi: f64) -> Result<bool, String> {
+    pub fn draw(
+        &mut self,
+        c: &Canvas,
+        dpi: f64,
+        cursor_dip: Option<Point>,
+    ) -> Result<bool, String> {
         if dpi != self.composition_scale {
             // XAML applies a composition scale. Cancel it once because the
             // render target and the shader already use physical pixels.
@@ -97,6 +99,7 @@ impl Renderer {
             c,
             Target {
                 view: &view,
+                cursor_dip,
                 width: self.config.width,
                 height: self.config.height,
                 dpi,

@@ -15,7 +15,8 @@ use windows::{
         Graphics::Gdi::{ClientToScreen, ScreenToClient},
         System::{Performance::*, Threading::GetCurrentThreadId},
         UI::{
-            HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
+            Controls::WM_MOUSELEAVE, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, Shell::*,
+            WindowsAndMessaging::*,
         },
     },
     core::w,
@@ -51,6 +52,7 @@ pub enum Event {
     Pen(Vec<Sample>, bool),
     Mouse(Point, bool, bool),
     Wheel(Point, f64),
+    Hover(Option<Point>),
     Cancel,
     Error(String),
     Ready(u32),
@@ -91,6 +93,25 @@ fn emit(t: u64, event: Event) {
 }
 const LAYOUT: u32 = WM_APP + 103;
 const STOP: u32 = WM_APP + 104;
+const PREVIEW: u32 = WM_APP + 105;
+thread_local! { static PREVIEW_ENABLED: Cell<bool> = const { Cell::new(false) }; }
+
+fn mouse_hover(h: HWND, t: u64, pos: Point) {
+    if !PREVIEW_ENABLED.get() {
+        return;
+    }
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: h,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut track);
+    }
+    emit(t, Event::Hover((!space()).then_some(pos)));
+}
+
 const SUBCLASS: usize = 0x534e02;
 unsafe extern "system" fn proc(
     h: HWND,
@@ -116,6 +137,11 @@ unsafe extern "system" fn proc(
                 _ => return unsafe { DefSubclassProc(h, msg, w, l) },
             }
             return LRESULT(0);
+        }
+        WM_POINTERLEAVE | WM_MOUSELEAVE => {
+            if PREVIEW_ENABLED.get() {
+                emit(t, Event::Hover(None));
+            }
         }
         WM_CANCELMODE | WM_POINTERCAPTURECHANGED | WM_CAPTURECHANGED => {
             LOCAL.with_borrow(|s| {
@@ -152,6 +178,11 @@ unsafe extern "system" fn proc(
             let pos = [pt.x as f64 / d, pt.y as f64 / d];
             let down = matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN);
             let up = matches!(msg, WM_LBUTTONUP | WM_MBUTTONUP);
+            if msg == WM_MOUSEMOVE
+                && LOCAL.with_borrow(|s| s.as_ref().is_some_and(|s| s.drag.get().is_none()))
+            {
+                mouse_hover(h, t, pos);
+            }
             if down {
                 unsafe {
                     let _ = SetCapture(h);
@@ -174,6 +205,7 @@ unsafe extern "system" fn proc(
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+                mouse_hover(h, t, pos);
             }
             return LRESULT(0);
         }
@@ -231,6 +263,18 @@ fn run(parent: usize, area: Area, layouts: Receiver<Area>) -> windows::core::Res
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             match msg.message {
                 STOP => break,
+                PREVIEW => {
+                    PREVIEW_ENABLED.set(msg.wParam.0 != 0);
+                    let mut p = POINT::default();
+                    if PREVIEW_ENABLED.get()
+                        && GetCursorPos(&mut p).is_ok()
+                        && WindowFromPoint(p) == h
+                    {
+                        let _ = ScreenToClient(h, &mut p);
+                        let scale = dpi(h);
+                        mouse_hover(h, now(), [p.x as f64 / scale, p.y as f64 / scale]);
+                    }
+                }
                 LAYOUT => {
                     if let Some(area) = layouts.try_iter().last() {
                         place(h, area)?
@@ -282,6 +326,11 @@ impl Input {
             layout,
             tid: wait.recv().map_err(|e| e.to_string())?,
         })
+    }
+    pub fn preview(&self, enabled: bool) {
+        unsafe {
+            let _ = PostThreadMessageW(self.tid, PREVIEW, WPARAM(enabled as usize), LPARAM(0));
+        }
     }
     pub fn resize(&self, area: Area) {
         if self.layout.send(area).is_ok() {

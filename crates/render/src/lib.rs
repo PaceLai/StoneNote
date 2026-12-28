@@ -1,4 +1,6 @@
-use stonenote_core::{Canvas, Stroke};
+mod cursor;
+use std::collections::HashMap;
+use stonenote_core::{Canvas, Stroke, StrokeId};
 use stonenote_ink::{Geometry, Pipeline};
 // Two local discs + their common tangent, independent of zoom and display mode.
 const SEGMENT_BYTES: u64 = 8 * 4;
@@ -15,6 +17,7 @@ fn vertex_buffer(d: &Device, bytes: u64) -> Buffer {
     })
 }
 struct Mesh {
+    live: bool,
     buffer: Buffer,
     used: usize,
     ink: Pipeline,
@@ -28,15 +31,15 @@ impl Mesh {
         s: &Stroke,
         ink: Pipeline,
     ) -> usize {
-        let points = s.samples();
+        let count = s.point_count();
         if self.ink != ink {
             self.ink = ink;
             self.used = 0;
         }
-        if self.used == points.len() {
+        if self.used == count {
             return 0;
         }
-        let bytes = points.len() as u64 * SEGMENT_BYTES;
+        let bytes = count as u64 * SEGMENT_BYTES;
         if self.buffer.size() < bytes {
             let bigger = vertex_buffer(d, bytes.next_power_of_two());
             // Copy the immutable prefix on the GPU. Queue writes touch only the suffix.
@@ -51,21 +54,19 @@ impl Mesh {
             }
             self.buffer = bigger;
         }
-        let o = points[0].pos;
-        let rows: Vec<_> = ink
-            .segments(points, self.used)
-            .map(|segment| {
-                let [[x0, y0, r0], [x1, y1, r1]] = segment.local_discs(o);
-                let [tx, ty] = segment.external_tangent().unwrap_or([0., 0.]);
-                [x0, y0, r0, x1, y1, r1, tx, ty]
-            })
-            .collect();
+        let o = s.origin();
+        let mut rows = Vec::with_capacity(count - self.used);
+        s.for_each_segment(ink, self.used, |segment| {
+            let [[x0, y0, r0], [x1, y1, r1]] = segment.local_discs(o);
+            let [tx, ty] = segment.external_tangent().unwrap_or([0., 0.]);
+            rows.push([x0, y0, r0, x1, y1, r1, tx, ty]);
+        });
         q.write_buffer(
             &self.buffer,
             self.used as u64 * SEGMENT_BYTES,
             bytemuck::cast_slice(&rows),
         );
-        self.used = points.len();
+        self.used = count;
         rows.len()
     }
 }
@@ -133,20 +134,20 @@ fn ink_pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
 
 pub struct Target<'a> {
     pub view: &'a TextureView,
+    pub cursor_dip: Option<stonenote_core::Point>,
     pub width: u32,
     pub height: u32,
     pub dpi: f64,
 }
 pub struct Scene {
+    cursor: cursor::Cursor,
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
-    meshes: Vec<Option<Mesh>>,
+    meshes: HashMap<StrokeId, Mesh>,
     cameras: Buffer,
     pub visible: usize,
     pub updated: usize,
-    pub ink: Pipeline,
-    pub geometry: Geometry,
     pub antialias: bool,
 }
 impl Scene {
@@ -154,15 +155,14 @@ impl Scene {
         let pipeline = ink_pipeline(&device, format);
         let cameras = vertex_buffer(&device, 4096);
         Self {
+            cursor: cursor::Cursor::new(&device, format),
             device,
             queue,
             pipeline,
             cameras,
-            meshes: vec![],
+            meshes: HashMap::new(),
             visible: 0,
             updated: 0,
-            ink: Pipeline::default(),
-            geometry: Geometry::default(),
             antialias: true,
         }
     }
@@ -172,6 +172,7 @@ impl Scene {
     pub fn render(&mut self, c: &Canvas, target: Target<'_>) {
         let Target {
             view,
+            cursor_dip,
             width: w,
             height: h,
             dpi,
@@ -181,23 +182,29 @@ impl Scene {
         let mut cameras = vec![];
         let mut visible = vec![];
         self.updated = 0;
-        self.meshes.resize_with(c.strokes.len(), || None);
-        for (s, slot) in c.strokes.iter().zip(&mut self.meshes) {
+        // Keep the document's draw order independent of cache keys. Retain
+        // offscreen buffers but release ink that left the document.
+        for s in c.strokes() {
             if !s.visible(
                 c.view,
                 [w as f64 / dpi, h as f64 / dpi],
-                self.ink.brush.max_radius(),
+                c.ink().brush.max_radius(),
             ) {
+                if let Some(mesh) = self.meshes.get_mut(&s.id()) {
+                    mesh.live = true;
+                }
                 continue;
             }
-            let mesh = slot.get_or_insert_with(|| Mesh {
+            let mesh = self.meshes.entry(s.id()).or_insert_with(|| Mesh {
+                live: true,
                 buffer: vertex_buffer(&self.device, 1024),
                 used: 0,
-                ink: self.ink,
+                ink: c.ink(),
             });
-            self.updated += mesh.append(&self.device, &self.queue, &mut encoder, s, self.ink);
-            visible.push(mesh);
-            let [x, y] = c.view.screen(s.samples()[0].pos);
+            self.updated += mesh.append(&self.device, &self.queue, &mut encoder, s, c.ink());
+            mesh.live = true;
+            visible.push(s.id());
+            let [x, y] = c.view.screen(s.origin());
             cameras.push(
                 [[
                     (x * dpi) as f32,
@@ -205,7 +212,7 @@ impl Scene {
                     (c.view.zoom * dpi) as f32,
                     w as f32,
                     h as f32,
-                    match self.geometry {
+                    match c.geometry() {
                         Geometry::Projected => 0.,
                         Geometry::Tangent => 1.,
                     },
@@ -213,6 +220,7 @@ impl Scene {
                 ]; 6],
             );
         }
+        self.meshes.retain(|_, mesh| std::mem::take(&mut mesh.live));
         self.visible = visible.len();
         if !visible.is_empty() {
             let data = bytemuck::cast_slice(&cameras);
@@ -236,11 +244,14 @@ impl Scene {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            for (i, mesh) in visible.into_iter().enumerate() {
+            for (i, id) in visible.into_iter().enumerate() {
+                let mesh = &self.meshes[&id];
                 pass.set_vertex_buffer(0, mesh.buffer.slice(..));
                 pass.set_vertex_buffer(1, self.cameras.slice(i as u64 * CAMERA_BYTES..));
                 pass.draw(0..6, 0..mesh.used as u32);
             }
+            self.cursor
+                .draw(&mut pass, &self.queue, c.tool(), cursor_dip, [w, h], dpi);
         }
         self.queue.submit([encoder.finish()]);
     }
