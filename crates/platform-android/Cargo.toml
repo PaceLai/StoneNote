@@ -1,0 +1,15 @@
+[package]
+name = "stonenote-platform-android"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+stonenote-core.workspace = true
+stonenote-ink.workspace = true
+stonenote-session.workspace = true
+stonenote-render = { path = "../render" }
+wgpu = { workspace = true, features = ["vulkan"] }
+pollster = "0.4"

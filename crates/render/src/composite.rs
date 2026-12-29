@@ -8,6 +8,7 @@ pub(super) struct Composite {
     pub coverage: RenderPipeline,
     ink: [RenderPipeline; 2],
     restore: RenderPipeline,
+    paper: RenderPipeline,
     pub format: TextureFormat,
 }
 
@@ -109,6 +110,7 @@ impl Composite {
             coverage,
             ink,
             restore,
+            paper: make(&color, "fullscreen", "paper", &[], format, None),
             format,
         }
     }
@@ -152,6 +154,15 @@ impl Composite {
             history,
             masks,
             background,
+        }
+    }
+
+    pub fn paper(&self, pass: &mut RenderPass<'_>, sheets: &[crate::plan::Sheet]) {
+        pass.set_pipeline(&self.paper);
+        for sheet in sheets {
+            let [l, t, r, b] = sheet.clip;
+            pass.set_scissor_rect(l, t, r - l, b - t);
+            pass.draw(0..3, 0..1);
         }
     }
 

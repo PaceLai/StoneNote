@@ -9,6 +9,9 @@ public sealed partial class MainWindow
 {
     private bool editing;
     private bool settingsChanged;
+    // WinUI can round XAML slider values to float. Preserve the document's
+    // exact exponent across unrelated tool changes and document switches.
+    private double gammaValue = 1.6;
     // Coalesce slider events. Each application is atomic at a frame boundary.
     private readonly DispatcherTimer settingsTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
 
@@ -25,13 +28,32 @@ public sealed partial class MainWindow
         LightWidth.ValueChanged += (_, _) => SettingsChanged(true);
         HeavyWidth.ValueChanged += (_, _) => SettingsChanged();
         FixedWidth.ValueChanged += (_, _) => SettingsChanged();
-        Exponent.ValueChanged += (_, _) => SettingsChanged();
+        Exponent.ValueChanged += (_, _) =>
+        {
+            if (editing) return;
+            gammaValue = Math.Round(Exponent.Value, 2);
+            SettingsChanged();
+        };
         settingsTimer.Tick += (_, _) =>
         {
             settingsTimer.Stop();
             if (settingsChanged) Tick();
         };
         SettingsChanged();
+    }
+
+    private void RestoreAppearance()
+    {
+        var info = FileInfoFor(CurrentSlot);
+        editing = true;
+        PressureChoice.SelectedIndex = info.Pressure;
+        gammaValue = info.Gamma;
+        Exponent.Value = info.Gamma;
+        GeometryChoice.SelectedIndex = info.Geometry;
+        UpdateInkLabels();
+        editing = false;
+        settingsChanged = false;
+        settingsTimer.Stop();
     }
 
     private void SettingsChanged(bool lightMoved = false)
@@ -43,6 +65,14 @@ public sealed partial class MainWindow
             if (lightMoved) HeavyWidth.Value = LightWidth.Value;
             else LightWidth.Value = HeavyWidth.Value;
         }
+        UpdateInkLabels();
+        editing = false;
+        settingsChanged = true;
+        if (!settingsTimer.IsEnabled) settingsTimer.Start();
+    }
+
+    private void UpdateInkLabels()
+    {
         bool pen = BrushChoice.SelectedIndex == 0;
         PenControls.Visibility = pen ? Visibility.Visible : Visibility.Collapsed;
         FixedControls.Visibility = pen ? Visibility.Collapsed : Visibility.Visible;
@@ -53,9 +83,6 @@ public sealed partial class MainWindow
         HeavyText.Text = HeavyWidth.Value.ToString("0.0");
         FixedText.Text = FixedWidth.Value.ToString("0.0");
         GammaText.Text = Exponent.Value.ToString("0.00");
-        editing = false;
-        settingsChanged = true;
-        if (!settingsTimer.IsEnabled) settingsTimer.Start();
     }
 
     private bool ApplyInkSettings()
@@ -69,7 +96,7 @@ public sealed partial class MainWindow
             Minimum = LightWidth.Value,
             Maximum = HeavyWidth.Value,
             Fixed = FixedWidth.Value,
-            Gamma = Exponent.Value,
+            Gamma = gammaValue,
         };
         if (sn_configure(session, in snapshot, text) < 0)
         {
@@ -96,7 +123,8 @@ public sealed partial class MainWindow
         editing = true;
         PressureChoice.SelectedIndex = 0;
         GeometryChoice.SelectedIndex = 1;
-        Exponent.Value = 1.6;
+        gammaValue = 1.6;
+        Exponent.Value = gammaValue;
         SmoothingEdges.IsOn = true;
         editing = false;
         SettingsChanged();

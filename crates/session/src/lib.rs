@@ -1,0 +1,174 @@
+//! Single-owner editing session. Hosts order samples and commands, supply
+//! logical coordinates and one monotonic time base, and present the result.
+//! A surface may be replaced without replacing the session.
+mod documents;
+mod input;
+use documents::Document;
+pub use input::{InputMode, Phase, Pointer, PointerSample, PointerTool, Tilt};
+use std::num::NonZeroU64;
+use stonenote_core::{Canvas, PageFit, PageSize, Point, StrokeId, StrokeStyle, Tool};
+use stonenote_ink::{Geometry, Pressure};
+
+/// Commands that may need to reposition the view. Indices are zero-based.
+pub enum Command {
+    Clear,
+    Undo,
+    Redo,
+    SwitchCanvas,
+    ShowPage(usize, PageFit),
+    InsertPage(usize, PageSize),
+    RemovePage(usize),
+    MovePage(usize, usize),
+    ResizePage(usize, PageSize),
+}
+
+pub struct Session {
+    clock: NonZeroU64,
+    current: Document,
+    other: Option<Document>,
+    anchor: Option<Point>,
+    cursor: Option<Point>,
+    active_pointer: Option<Pointer>,
+    input_mode: InputMode,
+    redraw: bool,
+}
+
+impl Session {
+    pub fn new(clock: NonZeroU64) -> Self {
+        Self::with_input(clock, InputMode::PenAndMouse)
+    }
+
+    pub fn with_input(clock: NonZeroU64, input_mode: InputMode) -> Self {
+        let mut canvas = Canvas::default();
+        canvas.set_input_clock(clock);
+        Self {
+            clock,
+            current: Document::new(canvas),
+            other: None,
+            anchor: None,
+            cursor: None,
+            active_pointer: None,
+            input_mode,
+            redraw: true,
+        }
+    }
+
+    pub fn canvas(&self) -> &Canvas {
+        &self.current.canvas
+    }
+
+    pub fn cursor(&self) -> Option<Point> {
+        self.cursor
+    }
+
+    pub fn needs_redraw(&self) -> bool {
+        self.redraw
+    }
+
+    /// Also used when a host resizes or recreates its surface.
+    pub fn request_redraw(&mut self) {
+        self.redraw = true;
+    }
+
+    /// Only acknowledge a successful presentation. A skipped frame stays pending.
+    pub fn presented(&mut self) {
+        self.redraw = false;
+    }
+
+    pub fn hover(&mut self, pos: Option<Point>) {
+        self.redraw |= self.cursor != pos && self.canvas().tool() != Tool::Pen;
+        self.cursor = pos;
+    }
+
+    /// Track a pointer even when it is up or its preview is hidden.
+    fn point_at(&mut self, pos: Point, preview: bool) {
+        self.anchor = Some(pos);
+        self.hover(preview.then_some(pos));
+    }
+
+    /// Low-level contact for already classified samples. Hosts use pointer().
+    fn contact(
+        &mut self,
+        id: u64,
+        time: u64,
+        pos: Point,
+        pressure: Option<f64>,
+        pan: bool,
+    ) -> Option<StrokeId> {
+        self.point_at(pos, !pan);
+        self.redraw = true;
+        self.current.canvas.contact(id, time, pos, pressure, pan)
+    }
+
+    pub fn cancel(&mut self) {
+        self.active_pointer = None;
+        self.hover(None);
+        self.current.canvas.cancel();
+    }
+
+    pub fn zoom(&mut self, time: u64, anchor: Point, level: f64) {
+        self.anchor = Some(anchor);
+        self.current.canvas.zoom(time, anchor, level);
+        self.redraw = true;
+    }
+
+    pub fn zoom_at_pointer(&mut self, time: u64, fallback: Point, level: f64) {
+        self.current
+            .canvas
+            .zoom(time, self.anchor.unwrap_or(fallback), level);
+        self.redraw = true;
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        let old = self.canvas().tool();
+        if old != tool {
+            if old == Tool::Pen || tool == Tool::Pen {
+                self.cursor = None;
+            }
+            self.current.canvas.set_tool(tool);
+            self.redraw = true;
+        }
+    }
+
+    /// Stroke style is latched at pen down. Existing ink needs no redraw.
+    pub fn set_pen_style(&mut self, style: StrokeStyle) {
+        self.current.canvas.set_pen_style(style);
+    }
+
+    pub fn set_appearance(&mut self, pressure: Pressure, geometry: Geometry, gamma: f64) {
+        let c = &mut self.current.canvas;
+        self.redraw |= (c.pressure(), c.geometry()) != (pressure, geometry);
+        c.set_algorithms(pressure, geometry);
+        // Keep the configured exponent even in linear mode.
+        if pressure == Pressure::Linear {
+            c.set_gamma(gamma);
+        }
+    }
+
+    /// Keep the edited page visible after structural edits, including history
+    /// replay. Switching documents instead restores the destination's own view.
+    pub fn command(&mut self, command: Command, time: u64, extent: Point) -> bool {
+        use Command::*;
+        let c = &mut self.current.canvas;
+        let layout = c.layout().id();
+        let changed = match command {
+            Clear => c.clear_at(extent.map(|x| x * 0.5)),
+            Undo => c.undo(),
+            Redo => c.redo(),
+            ShowPage(index, fit) => c.show_page(time, extent, index, fit),
+            InsertPage(index, size) => c.insert_page(index, size),
+            RemovePage(index) => c.remove_page(index),
+            MovePage(from, to) => c.move_page(from, to),
+            ResizePage(index, size) => c.resize_page(index, size),
+            SwitchCanvas => return self.switch_canvas(time, extent),
+        };
+        if layout != c.layout().id() {
+            c.show_page(time, extent, c.target_page(), PageFit::KeepZoom);
+            self.anchor = None;
+        } else if changed && matches!(command, ShowPage(..)) {
+            self.anchor = None;
+        }
+        self.redraw |= changed;
+        changed
+    }
+}

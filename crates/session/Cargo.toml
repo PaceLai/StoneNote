@@ -1,0 +1,8 @@
+[package]
+name = "stonenote-session"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+stonenote-core.workspace = true
+stonenote-ink.workspace = true

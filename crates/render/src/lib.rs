@@ -94,7 +94,6 @@ fn upload(d: &Device, q: &Queue, buffer: &mut Buffer, bytes: &[u8]) {
 #[derive(Default)]
 struct Cache {
     key: Option<plan::Key>,
-    completed: usize,
     visible: usize,
     mask: Option<(StrokeId, usize)>,
 }
@@ -141,27 +140,33 @@ impl Scene {
         if self.layers.as_ref().is_none_or(|l| l.size != key.size) {
             self.layers = Some(self.composite.layers(&self.device, key.size));
         }
-        if !self.meshes.is_empty() && self.cache.key.is_none_or(|old| !old.same_prefix(key)) {
-            // Camera and algorithm changes never discard stroke identities.
-            for s in c.strokes() {
-                if let Some(m) = self.meshes.get_mut(&s.id()) {
-                    m.live = true;
-                }
-            }
-            self.meshes.retain(|_, m| std::mem::take(&mut m.live));
-        }
         let rebuild = self.cache.key != Some(key);
+        let prune = if c.layout().is_paged() {
+            // Bound paged mesh storage to sheets intersecting the viewport.
+            rebuild
+        } else {
+            self.cache.key.is_none_or(|old| !old.same_prefix(key))
+        };
         if rebuild {
             self.cache = Cache {
                 key: Some(key),
                 ..Default::default()
             };
         }
-        self.plan
-            .prepare(c, key, self.cache.completed, self.cache.mask);
+        self.plan.prepare(c, key, rebuild, self.cache.mask);
+        if prune && !self.meshes.is_empty() {
+            for sheet in &self.plan.sheets {
+                for s in c.strokes_on(sheet.page) {
+                    if let Some(m) = self.meshes.get_mut(&s.id()) {
+                        m.live = true;
+                    }
+                }
+            }
+            self.meshes.retain(|_, m| std::mem::take(&mut m.live));
+        }
         self.updated = 0;
         for draw in &self.plan.draws {
-            let s = &c.strokes()[draw.index];
+            let s = &c.strokes_on(draw.page)[draw.index];
             let ink = s.pipeline(c.pressure());
             let mesh = self.meshes.entry(s.id()).or_insert_with(|| Mesh {
                 live: false,
@@ -185,9 +190,9 @@ impl Scene {
         );
         self.visible = self.cache.visible + self.plan.draws.len();
         self.cache.visible = self.visible - usize::from(self.plan.live);
-        self.cache.completed = c.completed_count();
         self.cache.mask = if self.plan.live {
-            let s = &c.strokes()[self.cache.completed];
+            let draw = self.plan.draws.last().unwrap();
+            let s = &c.strokes_on(draw.page)[draw.index];
             Some((s.id(), s.point_count()))
         } else {
             None
@@ -241,9 +246,19 @@ impl Scene {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let rebuild = self.prepare(c, key, &mut encoder);
         let layers = self.layers.as_ref().unwrap();
-        let n = self.plan.pages.len() - usize::from(self.plan.live);
-        let (history, live) = self.plan.pages.split_at(n);
-        if rebuild && history.is_empty() {
+        let n = self.plan.batches.len() - usize::from(self.plan.live);
+        let (history, live) = self.plan.batches.split_at(n);
+        let paper = c.layout().is_paged();
+        if rebuild && paper {
+            let desk = Color {
+                r: 0.89,
+                g: 0.91,
+                b: 0.92,
+                a: 1.,
+            };
+            let mut pass = composite::pass(&mut encoder, &layers.history, LoadOp::Clear(desk));
+            self.composite.paper(&mut pass, &self.plan.sheets);
+        } else if rebuild && history.is_empty() {
             drop(composite::pass(
                 &mut encoder,
                 &layers.history,
@@ -252,7 +267,7 @@ impl Scene {
         }
         for (i, page) in history.iter().enumerate() {
             self.cover(&mut encoder, layers, page.clone());
-            let load = if rebuild && i == 0 {
+            let load = if rebuild && !paper && i == 0 {
                 LoadOp::Clear(Color::WHITE)
             } else {
                 LoadOp::Load

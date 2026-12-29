@@ -1,75 +1,64 @@
-use crate::{Stroke, StrokeId};
-use std::collections::HashSet;
+use crate::content::{InkContent, InkEdit, RangeEdit};
+use crate::{Layout, pages::PageEdit};
 
-/// Swap a contiguous range in drawing order with the strokes held by history.
-/// The inverse owns the removed strokes, including their original sample buffers.
-struct Edit {
-    start: usize,
-    count: usize,
-    restore: Vec<Stroke>,
-}
-
-impl Edit {
-    fn apply(self, strokes: &mut Vec<Stroke>) -> Self {
-        let count = self.restore.len();
-        let restore = if self.start == 0 && self.count == strokes.len() {
-            std::mem::replace(strokes, self.restore)
-        } else {
-            strokes
-                .splice(self.start..self.start + self.count, self.restore)
-                .collect()
-        };
-        Self {
-            start: self.start,
-            count,
-            restore,
-        }
-    }
-}
-
-struct ColorSwap {
-    index: usize,
-    id: StrokeId,
-    rgb: [u8; 3],
-}
+// A single drag may return to a previously cut sheet. Replay the batches
+// in reverse order as well as reversing the local edits in each batch.
+type EraseBatch = (usize, Vec<RangeEdit>);
 
 enum Step {
-    Ranges(Vec<Edit>),
-    Recolor(Vec<ColorSwap>),
+    Ink(usize, InkEdit),
+    Erase(Vec<EraseBatch>),
+    Page(Box<PageEdit>),
 }
+
 impl Step {
-    fn apply(self, strokes: &mut Vec<Stroke>) -> Self {
+    fn apply(
+        self,
+        contents: &mut Vec<InkContent>,
+        layout: &mut Layout,
+        target: &mut usize,
+    ) -> Self {
         match self {
-            Self::Ranges(edits) => {
-                Self::Ranges(edits.into_iter().rev().map(|e| e.apply(strokes)).collect())
-            }
-            Self::Recolor(mut changes) => {
-                // Later structural edits are undone first, so the original
-                // draw indices are valid again. No document scan on replay.
-                for change in &mut changes {
-                    let stroke = &mut strokes[change.index];
-                    assert_eq!(stroke.id(), change.id);
-                    stroke.swap_rgb(&mut change.rgb);
-                }
-                Self::Recolor(changes)
+            Self::Ink(page, edit) => Self::Ink(page, edit.apply(&mut contents[page])),
+            Self::Erase(batches) => Self::Erase(
+                batches
+                    .into_iter()
+                    .rev()
+                    .map(|(page, edits)| (page, RangeEdit::replay(edits, &mut contents[page])))
+                    .collect(),
+            ),
+            Self::Page(edit) => {
+                let (inverse, focus) = edit.apply(layout, contents).expect("reversible page edit");
+                *target = focus;
+                Self::Page(Box::new(inverse))
             }
         }
     }
 }
 
-/// Only the document and its edit history own ink. View, input and diagnostics
-/// remain live when changing history. The last stroke can grow until pen-up.
+/// One timeline for the document. Each completed step owns its inverse.
 #[derive(Default)]
 pub(super) struct History {
-    // Appending a new stroke or samples leaves the existing prefix unchanged.
+    // A new stroke leaves the renderer's completed prefix unchanged.
     pub(super) edit_revision: u64,
-    undo: Vec<Step>,
-    redo: Vec<Step>,
-    pending: Vec<Edit>,
+    // Stable across undo/redo. A new branch never reuses an old save point.
+    serial: u64,
+    undo: Vec<(u64, Step)>,
+    redo: Vec<(u64, Step)>,
+    pending: Vec<EraseBatch>,
 }
 
 impl History {
+    pub fn state(&self) -> u64 {
+        if self.pending.is_empty() {
+            self.undo.last().map_or(0, |entry| entry.0)
+        } else {
+            self.serial
+        }
+    }
+
     fn edited_existing(&mut self) {
+        self.serial += 1;
         self.edit_revision += 1;
         self.redo.clear();
     }
@@ -80,127 +69,72 @@ impl History {
         !self.redo.is_empty()
     }
 
-    // The first sample is already visible. Record one inverse for the whole
-    // gesture, independent of how many batches arrive before it ends.
-    pub fn appended(&mut self, index: usize) {
+    pub fn appended(&mut self, page: usize, inverse: InkEdit) {
         self.redo.clear();
-        self.undo.push(Step::Ranges(vec![Edit {
-            start: index,
-            count: 1,
-            restore: Vec::new(),
-        }]));
+        self.serial += 1;
+        self.undo.push((self.serial, Step::Ink(page, inverse)));
     }
 
-    pub fn recolor(&mut self, strokes: &mut Vec<Stroke>, ids: &[StrokeId], rgb: [u8; 3]) -> bool {
-        if ids.is_empty() {
-            return false;
-        }
-        let selected: HashSet<_> = ids.iter().copied().collect();
-        let changes: Vec<_> = strokes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| selected.contains(&s.id()) && s.style().rgb != rgb)
-            .map(|(index, s)| ColorSwap {
-                index,
-                id: s.id(),
-                rgb,
-            })
-            .collect();
-        if changes.is_empty() {
-            return false;
-        }
+    /// An effective edit during a sweep follows it in the undo stack.
+    /// A no-op leaves both the pending gesture and redo branch intact.
+    pub fn record(&mut self, page: usize, inverse: Option<InkEdit>) -> bool {
+        let Some(inverse) = inverse else { return false };
         self.finish();
         self.edited_existing();
-        self.undo.push(Step::Recolor(changes).apply(strokes));
+        self.undo.push((self.serial, Step::Ink(page, inverse)));
         true
     }
 
-    /// Remove in one stable pass. Indices count only the surviving prefix,
-    /// so reversing the individual edits restores the original drawing order.
-    pub fn erase(&mut self, strokes: &mut Vec<Stroke>, hit: impl Fn(&Stroke) -> bool) {
-        let mut slots = Vec::new();
-        let mut kept = 0;
-        let removed: Vec<_> = strokes
-            .extract_if(.., |s| {
-                if hit(s) {
-                    slots.push(kept);
-                    true
-                } else {
-                    kept += 1;
-                    false
-                }
-            })
-            .collect();
-        if removed.is_empty() {
-            return;
-        }
+    pub fn page_changed(&mut self, inverse: PageEdit) {
+        debug_assert!(self.pending.is_empty());
         self.edited_existing();
-        let mut previous = None;
-        for (start, stroke) in slots.into_iter().zip(removed) {
-            if previous != Some(start) {
-                self.pending.push(Edit {
-                    start,
-                    count: 0,
-                    restore: vec![],
-                });
-                previous = Some(start);
-            }
-            self.pending.last_mut().unwrap().restore.push(stroke);
-        }
+        self.undo.push((self.serial, Step::Page(Box::new(inverse))));
     }
 
-    /// Input indices refer to the unchanged document. Apply back to front
-    /// so every splice (including zero survivors) is directly reversible.
-    pub fn replace(&mut self, strokes: &mut Vec<Stroke>, changes: Vec<(usize, Vec<Stroke>)>) {
-        if changes.is_empty() {
-            return;
+    pub fn extend_erase(&mut self, page: usize, apply: impl FnOnce(&mut Vec<RangeEdit>)) {
+        if let Some((last, edits)) = self.pending.last_mut()
+            && *last == page
+        {
+            let before = edits.len();
+            apply(edits);
+            if edits.len() == before {
+                return;
+            }
+        } else {
+            let mut edits = Vec::new();
+            apply(&mut edits);
+            if edits.is_empty() {
+                return;
+            }
+            self.pending.push((page, edits));
         }
         self.edited_existing();
-        for (start, restore) in changes.into_iter().rev() {
-            self.pending.push(
-                Edit {
-                    start,
-                    count: 1,
-                    restore,
-                }
-                .apply(strokes),
-            );
-        }
     }
 
     pub fn finish(&mut self) {
         if !self.pending.is_empty() {
             self.undo
-                .push(Step::Ranges(std::mem::take(&mut self.pending)));
+                .push((self.serial, Step::Erase(std::mem::take(&mut self.pending))));
         }
     }
 
-    pub fn clear(&mut self, strokes: &mut Vec<Stroke>) -> bool {
-        if strokes.is_empty() {
+    pub fn replay(
+        &mut self,
+        redo: bool,
+        contents: &mut Vec<InkContent>,
+        layout: &mut Layout,
+        target: &mut usize,
+    ) -> bool {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let Some((id, step)) = from.pop() else {
             return false;
-        }
-        self.edited_existing();
-        self.undo.push(Step::Ranges(vec![Edit {
-            start: 0,
-            count: 0,
-            restore: std::mem::take(strokes),
-        }]));
-        true
-    }
-
-    pub fn undo(&mut self, strokes: &mut Vec<Stroke>) -> bool {
-        let changed = Self::transfer(strokes, &mut self.undo, &mut self.redo);
-        self.edit_revision += u64::from(changed);
-        changed
-    }
-    pub fn redo(&mut self, strokes: &mut Vec<Stroke>) -> bool {
-        let changed = Self::transfer(strokes, &mut self.redo, &mut self.undo);
-        self.edit_revision += u64::from(changed);
-        changed
-    }
-    fn transfer(strokes: &mut Vec<Stroke>, from: &mut Vec<Step>, to: &mut Vec<Step>) -> bool {
-        let Some(edit) = from.pop() else { return false };
-        to.push(edit.apply(strokes));
+        };
+        to.push((id, step.apply(contents, layout, target)));
+        self.edit_revision += 1;
         true
     }
 }

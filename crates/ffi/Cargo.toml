@@ -7,4 +7,5 @@ crate-type = ["cdylib"]
 [dependencies]
 stonenote-core.workspace = true
 stonenote-ink.workspace = true
+stonenote-session.workspace = true
 stonenote-platform-win = { path = "../platform-win" }

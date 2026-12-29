@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Stone Note"
 include(":app")
+include(":android-runtime")

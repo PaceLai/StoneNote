@@ -22,6 +22,7 @@ pub struct Sample {
     pub down: bool,
     pub up: bool,
     pub cancelled: bool,
+    pub eraser: bool,
     pub pos: Point,
     pub mapping: Mapping,
     pub pixel: [i32; 2],
@@ -34,6 +35,11 @@ pub struct Sample {
     pub mask: u32,
 }
 impl Sample {
+    pub fn tilt_degrees(&self) -> Option<Point> {
+        let axes = PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
+        (self.mask & axes == axes).then(|| self.tilt.map(f64::from))
+    }
+
     pub fn normalized(&self) -> Option<f64> {
         let (min, max) = self.range?;
         let raw = self.pressure?;
@@ -160,6 +166,7 @@ pub fn read(hwnd: HWND, id: u32) -> Result<Vec<Sample>, String> {
                 down: pi.pointerFlags.contains(POINTER_FLAG_DOWN),
                 up: pi.pointerFlags.contains(POINTER_FLAG_UP),
                 cancelled: pi.pointerFlags.contains(POINTER_FLAG_CANCELED),
+                eraser: pen.penFlags & PEN_FLAG_ERASER != 0,
                 pos: [
                     (screen[0] - origin.x as f64) / scale,
                     (screen[1] - origin.y as f64) / scale,
