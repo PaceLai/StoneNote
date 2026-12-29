@@ -72,6 +72,13 @@ pub enum PageFit {
 }
 
 impl Canvas {
+    /// The page under the viewport centre, including the nearest sheet in a gap.
+    pub fn current_page(&self, center: Point) -> Option<(usize, PageSize)> {
+        let layout = self.layout();
+        let index = layout.nearest(self.view.world(center)[1]);
+        Some((index, PageSize::new(layout.page(index)?.size)?))
+    }
+
     fn change_pages(&mut self, edit: PageEdit) -> bool {
         if self.has_contact() {
             return false;

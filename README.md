@@ -1,6 +1,6 @@
 # StoneNote
 
-StoneNote 是一款面向手写笔和鼠标的笔记应用。Windows 版支持无限画布、连续分页、压感书写、荧光批注、两种橡皮和文档恢复。[Android 工程](#android-工程)目前是 Compose 示例。macOS 客户端尚未实现。
+StoneNote 是一款面向手写笔和鼠标的笔记应用。Windows 和 [Android](#android-工程) 支持无限画布、连续分页、压感书写、荧光批注、两种橡皮、原生文档保存与崩溃恢复。macOS 客户端尚未实现。
 
 [构建 Windows 版](#实现与构建) · [快捷键](#试写) · [保存文档](#打开与保存) · [异常退出后恢复](#异常退出后恢复) · [技术设计](docs/technical-design.md) · [Windows 开发与验证](docs/windows-prototype-handoff.md)
 
@@ -25,6 +25,7 @@ Windows x64 需要 Rust MSVC 工具链、Windows SDK、.NET 11 SDK、Windows App
 | 左上角三横线 | 展开文件栏 |
 | Ctrl + O / Ctrl + S / Ctrl + Shift + S | 打开、保存、另存为 |
 | F7 或纸页按钮 | 切换无限画布和[分页文档](#分页试写) |
+| 按住第一侧键落笔 | 临时使用上次选择的橡皮。第二侧键仍由驱动处理，可保留 Wacom 精确模式 |
 | B / E | 切回书写 / 使用上次选中的橡皮 |
 | Ctrl + Z / Ctrl + Y 或 Ctrl + Shift + Z | 撤销 / 重做 |
 | 空格配合笔尖拖动，或鼠标中键拖动 | 平移。用笔平移时先抬笔再松开空格 |
@@ -98,8 +99,28 @@ Windows x64 需要 Rust MSVC 工具链、Windows SDK、.NET 11 SDK、Windows App
 
 - 笔尖偏移时检查[坐标映射和 DPI](docs/windows-prototype-handoff.md#坐标精度与设备映射)。书写卡顿时对照[输入和显示耗时](docs/windows-prototype-handoff.md#输入延迟与实际跟手性)。
 - 未处理的 XAML 异常会尝试写入 `%TEMP%\StoneNote-error.log`。
-- 独立工具包括 [Tablet Bench](tablet-bench/README.md)、[鼠标输入实验](mouse-bench/README.md)和[彩色合成实验](color-bench/README.md)。
+- 独立工具包括 [Tablet Bench](tablet-bench/README.md)、[鼠标输入实验](mouse-bench/README.md)、[彩色合成实验](color-bench/README.md)和[悬浮工具栏输入验证](floating-bench/README.md)。
 
 ## Android 工程
 
-[apps/android](apps/android) 目前显示问候页，尚未接入 Rust 手写内核。用 Android Studio 打开该目录并安装 Android SDK 37，在 API 37 或更高版本的设备或模拟器上运行。在 Windows 上进入该目录后执行 `.\gradlew.bat :app:assembleDebug` 可构建调试版 APK。
+[apps/android](apps/android) 的正式应用支持无限画布和分页文档。两端使用同一版 `.stonenote` 文件，可将保存后的文件复制到另一台设备继续编辑。
+
+### Android 文件与恢复
+
+- 打开顶部「文件」菜单，选择「打开…」「保存」或「另存为…」。首次保存时从系统文件选择器选择位置。之后「保存」写回当前文件，「另存为…」切换保存位置。两种文档各自记住本次会话的保存位置。
+- 旧版保存的 StoneNote 笔记若带有 `.bin` 或 `.stonenote.bin` 后缀，可直接打开，再用「另存为…」生成 `.stonenote` 副本。直接「保存」会保留原名。若存储服务拒绝修正新文件的后缀，请按保存提示在文件管理器中改名。
+- 文件名旁的星号表示修改尚未保存。打开文件只替换同类型文档，遇到未保存的修改可以先保存、放弃修改或取消。重新打开后撤销历史为空。只平移或缩放不标星，手动保存会记录当前视口。
+- 应用约每 3 秒检查两份文档，切到后台时也会请求写入私有恢复记录。重启后如有记录，点顶部「恢复」按类型和时间选择。恢复副本需要另存为。也可稍后处理或确认删除单条记录。
+- **只有手动保存才会更新正式文件。** 系统强制终止时可能丢失最后一批修改。卸载或清除应用数据会删除恢复记录。存储服务可能不支持原地覆盖或即时回读，遇到保存失败请另存到可读写的本地目录。
+
+### Android 画布操作
+
+- 拖动悬浮条左侧的六点手柄。选择压感笔或荧光笔后，用色块调整颜色和不透明度，用横线调整笔宽。两种笔分别记住本次会话的设置。
+- 点橡皮进入擦除，再点一次选择整笔或区域擦除。横线调整橡皮直径。右侧箭头撤销和重做。顶部「画布」菜单可以清空画布。
+- 按住第一侧键落笔可临时擦除，按住第二侧键落笔可拖动画布。系统报告的笔尾橡皮也会触发平移。建议先抬笔再松键，下一笔恢复工具栏所选工具。详见[侧键映射与验证](docs/pen-side-buttons.md)。
+- 默认单指平移，双指平移或缩放。顶部打开「手指书写」后，单指使用当前工具，双指仍可导航。手写笔接触画布时优先处理笔输入。
+- 在顶部「画布」菜单切换「无限画布」与「分页文档」。两份文档各自保留内容、视口和撤销记录。首次进入分页文档会看到一张纵向 A4 纸。分页下「清空本页」只清除当前页的笔迹。
+- 点页码跳转，用箭头翻页，点「新增页」在本页后插入同尺寸纸张。支持适应页宽和整页显示。窄屏时可横向滚动顶部页面控件，缩放选项收进「页面设置」。
+- 「页面设置」可以移动、删除页面。「纸张尺寸与插页」支持 A3、A4、A5、B5、Letter、自定义尺寸和横竖互换，可应用到本页或在前后插入。缩小纸张会隐藏越界墨迹，放大后可重新看到。页面编辑和笔迹共用撤销历史。
+
+正式应用和 [Tablet Bench](apps/android/tablet-bench) 共用 `:android-runtime`。使用 SDK 37、NDK 30.0.16248370、cargo-ndk 及 Rust 的 aarch64-linux-android、x86_64-linux-android 目标。在 Windows 上进入 `apps/android` 后执行 `.\gradlew.bat :app:assembleDebug` 构建调试版 APK。在支持 Vulkan 的 API 37 或更高版本设备上运行。详见[Android 开发与验证](docs/android-app-handoff.md)。

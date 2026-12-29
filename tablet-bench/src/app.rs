@@ -24,8 +24,10 @@ enum Tab {
     Mapping,
     Thread,
     Free,
+    Buttons,
 }
 pub struct App {
+    buttons: crate::buttons::Monitor,
     lab: crate::experiment::Lab,
     tab: Tab,
     mapping: crate::mapping::Lab,
@@ -64,6 +66,7 @@ impl App {
             backend: Backend::PointerRaw,
             lab: Default::default(),
             tab: Tab::Mapping,
+            buttons: Default::default(),
             mapping: Default::default(),
             devices: vec![],
             index: 0,
@@ -106,13 +109,15 @@ impl eframe::App for App {
                     ui.strong("Tablet Bench");
                     ui.separator();
                     ui.add_enabled_ui(
-                        !self.lab.running()
+                        !self.buttons.running()
+                            && !self.lab.running()
                             && !self.mapping.running()
                             && self.run.capture.is_none(),
                         |ui| {
                             ui.selectable_value(&mut self.tab, Tab::Mapping, "坐标映射");
                             ui.selectable_value(&mut self.tab, Tab::Thread, "Pointer Raw 实验");
                             ui.selectable_value(&mut self.tab, Tab::Free, "自由测试");
+                            ui.selectable_value(&mut self.tab, Tab::Buttons, "侧键监视");
                         },
                     );
                 });
@@ -123,6 +128,10 @@ impl eframe::App for App {
         }
         if self.tab == Tab::Thread {
             self.lab.update(ctx, self.hwnd);
+            return;
+        }
+        if self.tab == Tab::Buttons {
+            self.buttons.update(ctx, self.hwnd);
             return;
         }
         self.drain();

@@ -1,0 +1,9 @@
+<resources>
+    <style name="BenchTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F5FA</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">#5546D5</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

@@ -6,8 +6,6 @@ use crate::{BlendMode, Point, Stroke};
 use std::io::{Error, ErrorKind::InvalidData, Result};
 use stonenote_ink::{Brush, Geometry};
 
-const MAGIC: &[u8; 8] = b"SNINK\x1a\r\n";
-const VERSION: u32 = 1;
 const SAMPLE_BYTES: usize = 33;
 const PIECE_BYTES: usize = 38;
 pub(super) const LIMIT: usize = 1 << 30;
@@ -116,8 +114,8 @@ impl Writer {
 }
 pub(super) fn encode(doc: &Snapshot) -> Result<Vec<u8>> {
     let mut w = Writer::default();
-    w.0.extend(MAGIC);
-    w.u32(VERSION);
+    w.0.extend(DOCUMENT_FORMAT.magic);
+    w.u32(DOCUMENT_FORMAT.version);
     w.chunk(b"META", |w| {
         let a = doc.point.appearance;
         check(valid_view(doc.view, a.gamma))?;
@@ -238,17 +236,24 @@ impl<'a> Reader<'a> {
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Canvas> {
     size(bytes.len())?;
-    check(bytes.len() >= 16)?;
+    // Magic, version and trailing CRC32.
+    check(bytes.len() >= DOCUMENT_FORMAT.magic.len() + 4 + 4)?;
     let (body, crc) = bytes.split_at(bytes.len() - 4);
     let mut r = Reader(body);
-    if r.take(8)? != MAGIC {
-        return Err(Error::new(InvalidData, "无法识别 StoneNote 文档。"));
-    }
-    let version = r.count()?;
-    if version != VERSION as usize {
+    if r.take(DOCUMENT_FORMAT.magic.len())? != DOCUMENT_FORMAT.magic {
         return Err(Error::new(
             InvalidData,
-            format!("不支持此文件版本（{version}），当前支持版本 {VERSION}。"),
+            format!("无法识别 {} 文档。", DOCUMENT_FORMAT.name),
+        ));
+    }
+    let version = r.count()?;
+    if version != DOCUMENT_FORMAT.version as usize {
+        return Err(Error::new(
+            InvalidData,
+            format!(
+                "不支持此文件版本（{version}），当前支持版本 {}。",
+                DOCUMENT_FORMAT.version
+            ),
         ));
     }
     check(crc32fast::hash(body).to_le_bytes() == crc)?;

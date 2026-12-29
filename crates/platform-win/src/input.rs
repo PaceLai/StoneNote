@@ -1,4 +1,5 @@
 mod pen;
+mod region;
 pub use pen::{Mapping, Sample};
 use std::{
     cell::{Cell, RefCell},
@@ -50,7 +51,12 @@ fn space() -> bool {
 }
 pub enum Event {
     Pen(Vec<Sample>, bool),
-    Mouse(Point, bool, bool),
+    Mouse {
+        pos: Point,
+        pan: bool,
+        down: bool,
+        up: bool,
+    },
     Wheel(Point, f64),
     Hover(Option<Point>),
     Cancel,
@@ -194,7 +200,7 @@ unsafe extern "system" fn proc(
                         s.drag.set(Some(msg == WM_MBUTTONDOWN || space()))
                     }
                     if let Some(pan) = s.drag.get() {
-                        s.send(t, Event::Mouse(pos, pan, up))
+                        s.send(t, Event::Mouse { pos, pan, down, up })
                     }
                     if up {
                         s.drag.set(None)
@@ -228,7 +234,18 @@ fn place(h: HWND, [x, y, w, hg]: Area) -> windows::core::Result<()> {
         )
     }
 }
-fn run(parent: usize, area: Area, layouts: Receiver<Option<Area>>) -> windows::core::Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+struct Placement {
+    area: Area,
+    // Child-local physical pixels, [left, top, right, bottom).
+    exclusion: Option<Area>,
+}
+
+fn run(
+    parent: usize,
+    area: Area,
+    layouts: Receiver<Option<Placement>>,
+) -> windows::core::Result<()> {
     // A child tracks the host's position and clipping, including minimization.
     // Never block the XAML thread waiting for cross-thread child creation/teardown.
     unsafe {
@@ -258,6 +275,10 @@ fn run(parent: usize, area: Area, layouts: Receiver<Option<Area>>) -> windows::c
         SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA)?;
         SetWindowSubclass(h, Some(proc), SUBCLASS, 0).ok()?;
         place(h, area)?;
+        let mut current = Some(Placement {
+            area,
+            exclusion: None,
+        });
         emit(now(), Event::Ready(GetCurrentThreadId()));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
@@ -276,9 +297,21 @@ fn run(parent: usize, area: Area, layouts: Receiver<Option<Area>>) -> windows::c
                     }
                 }
                 LAYOUT => {
-                    match layouts.try_iter().last() {
-                        Some(Some(area)) => place(h, area)?,
-                        Some(None) => {
+                    let Some(next) = layouts.try_iter().last() else {
+                        continue;
+                    };
+                    match next {
+                        Some(p) => {
+                            let moved = current.map(|v| v.area) != Some(p.area);
+                            let old_cutout = current.and_then(|v| v.exclusion);
+                            if old_cutout != p.exclusion || (moved && p.exclusion.is_some()) {
+                                region::apply(h, p.area, p.exclusion)?;
+                            }
+                            if moved {
+                                place(h, p.area)?;
+                            }
+                        }
+                        None => {
                             // Let the XAML modal layer receive pointer hits.
                             LOCAL.with_borrow(|s| {
                                 if let Some(sink) = s {
@@ -289,9 +322,14 @@ fn run(parent: usize, area: Area, layouts: Receiver<Option<Area>>) -> windows::c
                                 let _ = ReleaseCapture();
                             }
                             let _ = ShowWindow(h, SW_HIDE);
+                            if let Some(p) = current
+                                && p.exclusion.is_some()
+                            {
+                                region::apply(h, p.area, None)?;
+                            }
                         }
-                        None => {}
                     }
+                    current = next;
                 }
                 _ => {
                     let _ = TranslateMessage(&msg);
@@ -305,7 +343,8 @@ fn run(parent: usize, area: Area, layouts: Receiver<Option<Area>>) -> windows::c
 }
 pub struct Input {
     pub rx: Receiver<Packet>,
-    layout: Sender<Option<Area>>,
+    layout: Sender<Option<Placement>>,
+    exclusion: Option<Area>,
     tid: u32,
 }
 impl Input {
@@ -337,6 +376,7 @@ impl Input {
         Ok(Self {
             rx,
             layout,
+            exclusion: None,
             tid: wait.recv().map_err(|e| e.to_string())?,
         })
     }
@@ -345,8 +385,19 @@ impl Input {
             let _ = PostThreadMessageW(self.tid, PREVIEW, WPARAM(enabled as usize), LPARAM(0));
         }
     }
+    /// Exclude a host control without moving the canvas or changing its origin.
+    pub fn set_exclusion(&mut self, area: Area, exclusion: Option<Area>) {
+        if self.exclusion != exclusion {
+            self.exclusion = exclusion;
+            self.set_area(Some(area));
+        }
+    }
     pub fn set_area(&self, area: Option<Area>) {
-        if self.layout.send(area).is_ok() {
+        let next = area.map(|area| Placement {
+            area,
+            exclusion: self.exclusion,
+        });
+        if self.layout.send(next).is_ok() {
             unsafe {
                 let _ = PostThreadMessageW(self.tid, LAYOUT, WPARAM(0), LPARAM(0));
             }

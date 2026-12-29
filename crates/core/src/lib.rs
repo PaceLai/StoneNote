@@ -89,6 +89,7 @@ pub struct Canvas {
     target: usize,
     page_origin: Point,
     tool: Tool,
+    temporary_tool: Option<Tool>,
     pen_style: StrokeStyle,
     clock: Option<std::num::NonZeroU64>,
     saved: storage::SavePoint,
@@ -134,9 +135,13 @@ impl Canvas {
             .unwrap_or_default()
     }
     pub fn zoom(&mut self, t: u64, anchor: Point, level: f64) {
-        let w = self.view.world(anchor);
+        self.transform_view(t, anchor, anchor, level);
+    }
+    /// Keep the document point under a moving gesture centroid fixed to it.
+    pub fn transform_view(&mut self, t: u64, from: Point, to: Point, level: f64) {
+        let w = self.view.world(from);
         self.view.zoom = level.clamp(0.05, 64.);
-        self.view.origin = std::array::from_fn(|i| w[i] - anchor[i] / self.view.zoom);
+        self.view.origin = std::array::from_fn(|i| w[i] - to[i] / self.view.zoom);
         self.changed(t)
     }
     pub fn set_tool(&mut self, tool: Tool) {
@@ -147,6 +152,18 @@ impl Canvas {
     }
     pub fn tool(&self) -> Tool {
         self.tool
+    }
+
+    /// The selection stays stable while a pointer temporarily overrides it.
+    pub fn effective_tool(&self) -> Tool {
+        self.temporary_tool.unwrap_or(self.tool)
+    }
+
+    pub fn set_temporary_tool(&mut self, tool: Option<Tool>) {
+        if self.temporary_tool != tool {
+            self.finish_for_edit();
+            self.temporary_tool = tool;
+        }
     }
 
     /// Changing the pen affects only the next stroke, even during contact.
@@ -226,7 +243,7 @@ impl Canvas {
         self.active.is_some() || self.pan.is_some() || self.suppressed.is_some()
     }
     pub fn writing_page(&self) -> Option<usize> {
-        (self.active.is_some() && self.tool == Tool::Pen).then_some(self.target)
+        (self.active.is_some() && self.effective_tool() == Tool::Pen).then_some(self.target)
     }
     /// Document-local revision of non-append edits, including undo/redo.
     pub fn edit_revision(&self) -> u64 {
@@ -327,7 +344,7 @@ impl Canvas {
                 .map_or([0.; 2], |p| p.origin);
             self.active = Some(id);
         }
-        if let Some(diameter_dip) = self.tool.eraser_diameter() {
+        if let Some(diameter_dip) = self.effective_tool().eraser_diameter() {
             // Sweep in world space, even across gaps that contain no samples.
             // A camera jump must not erase the distance between views.
             let start = self
@@ -344,7 +361,7 @@ impl Canvas {
                 sweep,
                 self.pressure(),
                 self.geometry(),
-                matches!(self.tool, Tool::AreaEraser { .. }),
+                matches!(self.effective_tool(), Tool::AreaEraser { .. }),
             );
             return None;
         }

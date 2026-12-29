@@ -14,6 +14,24 @@ use std::{
 };
 use stonenote_ink::Span;
 
+/// Native document identity. Pickers add the dot and localize their labels.
+/// Only the magic bytes and little-endian version are part of the file header.
+pub struct DocumentFormat {
+    pub name: &'static str,
+    pub extension: &'static str,
+    pub mime_type: &'static str,
+    pub magic: &'static [u8; 8],
+    pub version: u32,
+}
+
+pub const DOCUMENT_FORMAT: DocumentFormat = DocumentFormat {
+    name: "StoneNote",
+    extension: "stonenote",
+    mime_type: "application/vnd.stonenote",
+    magic: b"SNINK\x1a\r\n",
+    version: 1,
+};
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct SavePoint {
     state: u64,

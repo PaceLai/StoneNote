@@ -14,25 +14,29 @@ Windows 版使用 WinUI 3、Rust 和 wgpu DX12。无限画布与分页文档各�
 | 输入与跟手性 | [坐标映射](#坐标精度与设备映射)、[延迟测量](#输入延迟与实际跟手性)、[光标](#光标位置与同帧绘制)。区分队列等待与实际显示时间 |
 | 像素与缓存 | [逐笔合成](#逐笔合成与缓存)、[彩色回归](#彩色渲染回归)、[分页像素](../crates/render/src/tests/pages.rs)。检查笔内浓度、裁剪和新增上传量 |
 
+## 手写笔侧键
+
+[Windows 适配](../crates/platform-win/src/input/pen.rs)逐点读取 `PEN_FLAG_BARREL`。[共享会话](../crates/session/src/input.rs)在接触开始时锁定临时擦除，渲染器按 `Canvas::effective_tool()` 绘制圆环。第二键保留驱动配置。复测时检查精确模式切换前后的接触、零压力与坐标变化，见[侧键记录](pen-side-buttons.md)。
+
 ## 从笔消息到像素
 
 | 边界 | 代码入口与职责 |
 | --- | --- |
 | 原生界面 | [MainWindow](../apps/windows/MainWindow.xaml.cs) 管理布局、窗口生命周期与合并唤醒。[Tools.cs](../apps/windows/Tools.cs) 把选笔、切换橡皮和直径变化传给 Rust。[PalettePanel.cs](../apps/windows/PalettePanel.cs) 管理色格、取色器和不透明度 |
 | Windows 采集 | [输入窗口](../crates/platform-win/src/input.rs)拥有独立线程和覆盖画布的 Win32 分层子窗口。[笔读取](../crates/platform-win/src/input/pen.rs)在消息回调内配对 Pointer 历史和 HID 数据。索引 0 已包含当前点，逆序提交为从旧到新。单点消息直接使用首点 |
-| 会话与视口 | [Session::tick](../crates/ffi/src/lib.rs)先消费输入队列，再执行本次工具或视口命令。[Canvas::contact](../crates/core/src/lib.rs)用事件时间查询视口，计算世界坐标。分页书写再减去落笔页原点。[Stroke](../crates/core/src/stroke.rs)保存样式、采样和中心线包围盒 |
+| 会话与视口 | [Session::tick](../crates/ffi/src/lib.rs)先将笔与鼠标样本交给[共享输入规则](technical-design.md#共享输入规则)，再执行工具或视口命令。落墨与松键补扫由共享会话决定。[Canvas::contact](../crates/core/src/lib.rs)用事件时间查询视口，计算世界坐标。分页书写再减去落笔页原点。[Stroke](../crates/core/src/stroke.rs)保存样式、采样和中心线包围盒 |
 | 手写算法 | [RawSample](../crates/ink/src/sample.rs)进入[轨迹](../crates/ink/src/trajectory.rs)与[压力](../crates/ink/src/pressure.rs)两条路径。[笔刷](../crates/ink/src/brush.rs)计算宽度，[Pipeline::segments](../crates/ink/src/pipeline.rs)把相邻笔刷点组成线段。第一点生成零长度线段，增量追加时只回看前一点 |
 | 几何与像素 | [Segment](../crates/ink/src/geometry.rs)提供端点圆和切线。[几何着色器函数](../crates/render/src/shaders/geometry.wgsl)求轮廓距离，[覆盖率函数](../crates/render/src/shaders/raster.wgsl)计算线段覆盖率，GPU 用 Max 在笔内合并，[合成函数](../crates/render/src/shaders/compose.wgsl)按文档顺序逐笔上色 |
 | 交互显示 | [Cursor::draw](../crates/render/src/cursor.rs) 和[圆环着色器](../crates/render/src/shaders/cursor.wgsl)在墨迹之后绘制当前工具反馈，使用同一帧的绘制目标 |
 | 缓存与输出 | [Scene](../crates/render/src/lib.rs)负责可见性、增量上传和绘制。[Windows DX12](../crates/platform-win/src/dx12.rs)负责交换链、缩放矩阵与呈现。当前请求 FIFO 和最大帧延迟 1，实际延迟另测 |
 
-`ink` 没有外部依赖，`core` 依赖 `ink` 和 `crc32fast`，两者均可脱离窗口和 GPU 测试。`render` 接收 wgpu 设备、队列与目标视图。`platform-win` 启用 Windows 后端，`ffi` 持有 Windows 会话。Android 已有独立 Compose 示例，尚未接入手写。macOS 和 Android 的手写引擎接入均未验证。
+`ink` 没有外部依赖，`core` 依赖 `ink` 和 `crc32fast`。[共享编辑会话](../crates/session/src/lib.rs)直接依赖这两个模块，可脱离窗口和 GPU 测试。`render` 接收 wgpu 设备、队列与目标视图。`platform-win` 启用 Windows 后端，`ffi` 中的 Windows 会话通过 `edit` 持有共享会话，同时管理输入队列、采样诊断和 DX12。[Android 正式应用](android-app-handoff.md)通过 JNI 接入同一会话。
 
 ### 光标位置与同帧绘制
 
 橡皮圆环由共享渲染器和文档同帧绘制。若圆环停滞、偏移或残留，按以下顺序检查。
 
-1. **检查输入。** `Session::tick` 依次处理笔历史和鼠标事件。每个有效的擦除接触样本都参与命中计算，`Session.cursor` 只保留最新的画布局部位置。悬停只更新反馈，不写入文档。检查是否收到取消、平移或离开事件，导致光标位置被清空。
+1. **检查输入。** `Session::tick` 依次处理笔历史和鼠标事件。每个有效的擦除接触样本都参与命中计算，`edit.cursor()` 只返回最新的画布局部位置。悬停只更新反馈，不写入文档。检查是否收到取消、平移或离开事件，导致光标位置被清空。
 2. **检查重绘。** 橡皮启用时，即使没有擦中笔迹，位置或直径变化也要请求新帧。切回笔、离开画布或失焦后同样需要绘制一帧以移除旧圆环。无变化时不需要轮询。
 3. **检查坐标。** `Canvas::contact` 使用事件时刻的视口将接触点和半径换到文档空间。`Renderer::draw` 通过 `Target.cursor_dip` 传递位置，`Cursor::draw` 从工具状态读取直径。二者都只乘系统 DPI 比例。若缩放后命中与圆环不一致，先检查是否重复应用了缩放或 DPI。
 4. **检查输出。** `Scene::render` 先画可见墨迹，再在同一渲染通道中叠加圆环，最后由 DX12 呈现。圆环使用独立的顶点数据和透明度混合，不进入笔迹缓存。记录光标移动前后的 `Scene.updated`，已有几何无需因光标移动而重新上传。
@@ -126,18 +130,20 @@ cargo clippy --locked --release --workspace --all-targets -- -D warnings
 
 ### 自动验证范围
 
-本机 Release 构建通过 82 项常规测试、1 项可选历史基线和 2 项专项压力测试。构建脚本在本机存在 CSV 时单独运行基线，压力测试手动运行。
+侧键接入后，Rust 工作区 Release 模式通过 109 项常规测试及单独运行的 Wacom 历史基线。构建脚本在本机存在 CSV 时单独运行基线，压力测试手动运行。
 
 | 测试 | 覆盖范围与限制 |
 | --- | --- |
-| [手写算法](../crates/ink/src) | 9 项。压力映射、增量线段、几何和扫掠求交。8,192 档单调性只验证数值映射 |
-| [画布](../crates/core/src/lib.rs)与[内容](../crates/core/src/content.rs) | 4 项。内容容器独立性、事件时刻的视口、原地加压和远距离平移 |
-| [编辑历史](../crates/core/tests/history.rs)、[整笔](../crates/core/tests/eraser.rs)、[区域](../crates/core/tests/area.rs)、[样式](../crates/core/tests/style.rs) | 21 项。撤销顺序、空擦、极短片段、共享采样、改色和接触中编辑 |
-| [分页](../crates/core/tests/pages.rs)、[页面编辑](../crates/core/tests/page_edits.rs) | 8 项。混合尺寸、一万页可见范围、锁页、跨页往返、混合编辑撤销和无效操作 |
-| [输入](../crates/platform-win/src/input/pen.rs)、[会话](../crates/ffi/src/lib.rs)、[页面命令](../crates/ffi/src/pages.rs) | 2 项输入与 9 项会话及参数测试。包括映射、亚像素、统计、工具、文档切换、[同类型替换](../crates/ffi/src/files.rs)和毫米换算 |
-| [存储](../crates/core/src/storage.rs)与[往返](../crates/core/tests/storage.rs) | 6 项。中断写入、空页与越界墨迹、跨时钟续写、切口与擦除、保存期间的编辑、截断、版本和非法数据 |
-| [DX12 离屏](../crates/render/src/tests.rs) | 17 项。重开前后核对叠色、裁剪和增量绘制。覆盖几何与增量绘制、圆环和两种橡皮、[颜色](../crates/render/src/tests/color.rs)、[千笔负载](../crates/render/src/tests/workload.rs)、[分页像素](../crates/render/src/tests/pages.rs)。检查 125% DPI 裁剪、500 页跳转时的网格回收、扩大后墨迹重现和可复用网格零重传 |
-| [增量恢复](../crates/core/tests/recovery.rs) | 6 项。原件删除、未抬笔、持续追加、撤销重做、跨页擦除与重排、改色、清空、并发修改、逐字节截断、校验错误、失败重建和日志合并 |
+| [手写算法](../crates/ink/src) | 压力映射、增量线段、几何和扫掠求交。8,192 档单调性只验证数值映射 |
+| [画布](../crates/core/src/lib.rs)与[内容](../crates/core/src/content.rs) | 内容容器独立性、事件时刻的视口、原地加压和远距离平移 |
+| [编辑历史](../crates/core/tests/history.rs)、[整笔](../crates/core/tests/eraser.rs)、[区域](../crates/core/tests/area.rs)、[样式](../crates/core/tests/style.rs) | 撤销顺序、空擦、极短片段、共享采样、改色和接触中编辑 |
+| [分页](../crates/core/tests/pages.rs)、[页面编辑](../crates/core/tests/page_edits.rs) | 混合尺寸、一万页可见范围、锁页、跨页往返、混合编辑撤销和无效操作 |
+| [输入](../crates/platform-win/src/input/pen.rs)、[Windows 接口](../crates/ffi/src/lib.rs)、[页面命令](../crates/ffi/src/pages.rs) | 映射、亚像素、统计、工具和毫米换算 |
+| [共享输入](../crates/session/tests/input.rs) | 侧键、手指互斥、指针复用、取消、平移和鼠标擦除收尾 |
+| [共享会话](../crates/session/tests/session.rs) | 文档切换、同类型替换、跨时钟续写、后台保存与恢复游标归属、取消与光标重绘、页面编辑和撤销后定位 |
+| [存储](../crates/core/src/storage.rs)与[往返](../crates/core/tests/storage.rs) | 中断写入、空页与越界墨迹、跨时钟续写、切口与擦除、保存期间的编辑、截断、版本和非法数据 |
+| [DX12 离屏](../crates/render/src/tests.rs) | 重开前后核对叠色、裁剪和增量绘制。覆盖几何与增量绘制、圆环和两种橡皮、[颜色](../crates/render/src/tests/color.rs)、[千笔负载](../crates/render/src/tests/workload.rs)、[分页像素](../crates/render/src/tests/pages.rs)。检查 125% DPI 裁剪、500 页跳转时的网格回收、扩大后墨迹重现和可复用网格零重传 |
+| [增量恢复](../crates/core/tests/recovery.rs) | 原件删除、未抬笔、持续追加、撤销重做、跨页擦除与重排、改色、清空、并发修改、逐字节截断、校验错误、失败重建和日志合并 |
 | [可选历史基线](../crates/core/tests/bench.rs) | 本机另通过 1 项。2,041 行、1,120 批、1,734 个接触点、2 笔。检查顺序、时间、已有局部坐标与压力。使用 `tablet-bench/tablet-PointerRaw-1798336495518.csv`，该文件未纳入 Git，新克隆会跳过 |
 
 **额外的界面检查。** 临时隐藏的 WinUI 窗口通过真实 Rust DLL 检查了以下路径。文件路径和对话框回答由测试提供。这些检查未纳入构建脚本，也未模拟物理断电。实际交互见[真机验证清单](#真机验证清单)。

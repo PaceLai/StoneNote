@@ -11,4 +11,5 @@ edition = "2024"
 stonenote-ink = { path = "crates/ink" }
 wgpu = { version = "=31.0.1", default-features = false, features = ["std","wgsl"] }
 stonenote-core = { path = "crates/core" }
+stonenote-session = { path = "crates/session" }
 windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi","Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_UI_Input_Pointer","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Input","Win32_UI_Controls","Win32_System_Performance","Win32_Graphics_Gdi","Win32_UI_HiDpi","Win32_UI_Shell","Win32_System_Threading"] }

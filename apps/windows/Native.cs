@@ -36,6 +36,22 @@ internal static class Native
 
     private const string Library = "stonenote_ffi";
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint sn_document_format([Out] ushort[] name, [Out] ushort[] extension, [Out] ushort[] mime);
+
+    internal sealed record DocumentFormat(string Name, string Suffix, string MimeType, uint Version);
+    private static readonly Lazy<DocumentFormat> format = new(() =>
+    {
+        var name = new ushort[2048];
+        var extension = new ushort[2048];
+        var mime = new ushort[2048];
+        uint version = sn_document_format(name, extension, mime);
+        return new DocumentFormat(OutputText(name), "." + OutputText(extension), OutputText(mime), version);
+    });
+    internal static DocumentFormat NoteFormat => format.Value;
+    internal static string OutputText(ushort[] buffer) =>
+        MemoryMarshal.Cast<ushort, char>(buffer.AsSpan(0, Array.IndexOf(buffer, (ushort)0))).ToString();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint sn_open(nint parent, nint panel, in Layout layout, Wake wake, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_tick(nint session, Command command, in Layout layout, double x, double y, double steps, out double zoom, [Out] ushort[] message);

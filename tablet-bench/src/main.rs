@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod analysis;
 mod app;
+mod buttons;
 mod experiment;
 mod export;
 mod input;

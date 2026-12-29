@@ -9,6 +9,17 @@ pub struct PageSize(Point);
 impl PageSize {
     pub const A4: Self = Self([210. * 96. / 25.4, 297. * 96. / 25.4]);
 
+    /// Both native page editors accept paper dimensions in millimetres.
+    pub fn from_mm(mm: Point) -> Option<Self> {
+        mm.iter()
+            .all(|v| (1.0..=10000.0).contains(v))
+            .then(|| Self(mm.map(|v| v * 96. / 25.4)))
+    }
+
+    pub fn mm(self) -> Point {
+        self.0.map(|v| v / (96. / 25.4))
+    }
+
     pub fn new(size: Point) -> Option<Self> {
         size.iter()
             .all(|&v| v.is_finite() && v > 0.)

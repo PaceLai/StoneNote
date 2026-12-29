@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -14,7 +13,6 @@ namespace StoneNote;
 
 public sealed partial class MainWindow
 {
-    private const string Extension = ".stonenote";
     private readonly string?[] paths = new string?[2];
     private int CurrentSlot => paged ? 1 : 0;
     private bool fileBusy, closePending, allowClose, dialogOpen;
@@ -90,8 +88,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private static string ErrorText(ushort[] error) =>
-        MemoryMarshal.Cast<ushort, char>(error.AsSpan(0, Array.IndexOf(error, (ushort)0))).ToString();
+    private static string ErrorText(ushort[] error) => OutputText(error);
 
     private async void RunFileCommand(Func<Task> command)
     {
@@ -159,9 +156,9 @@ public sealed partial class MainWindow
             var picker = new FileSavePicker(AppWindow.Id)
             {
                 SuggestedFileName = path == null ? Kind(slot) : Path.GetFileNameWithoutExtension(path),
-                DefaultFileExtension = Extension
+                DefaultFileExtension = NoteFormat.Suffix
             };
-            picker.FileTypeChoices.Add("StoneNote 文档", [Extension]);
+            picker.FileTypeChoices.Add($"{NoteFormat.Name} 文档", [NoteFormat.Suffix]);
             path = (await picker.PickSaveFileAsync())?.Path;
             if (closed || string.IsNullOrEmpty(path)) return false;
         }
@@ -195,7 +192,7 @@ public sealed partial class MainWindow
     private void OpenFile() => RunFileCommand(async () =>
     {
         var picker = new FileOpenPicker(AppWindow.Id);
-        picker.FileTypeFilter.Add(Extension);
+        picker.FileTypeFilter.Add(NoteFormat.Suffix);
         var file = await picker.PickSingleFileAsync();
         if (!closed && file != null) await ReadFile(file.Path);
     });

@@ -10,6 +10,8 @@ rustc-ice-*.txt
 /out/
 /apps/windows/bin/
 /apps/windows/obj/
+/floating-bench/bin/
+/floating-bench/obj/
 .vs/
 *.user
 *.suo
@@ -27,6 +29,9 @@ rustc-ice-*.txt
 # Tablet Bench recordings
 /tablet-bench/experiments/
 /tablet-bench/*.csv
+/tablet-bench/*.png
+/apps/android/tablet-bench/*.csv
+/apps/android/tablet-bench/__pycache__/
 
 # Mouse Bench Python cache
 /mouse-bench/__pycache__/

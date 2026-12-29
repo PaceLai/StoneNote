@@ -1,6 +1,21 @@
 use stonenote_core::{BlendMode, Canvas, PageSize, StrokeStyle, Tool};
 use stonenote_ink::{Brush, Geometry, Pressure, Segment};
 
+#[test]
+fn document_format_matches_published_v1_header_and_picker_metadata() {
+    use stonenote_core::storage::DOCUMENT_FORMAT as format;
+    assert_eq!(format.name, "StoneNote");
+    assert_eq!(format.extension, "stonenote");
+    assert_eq!(format.mime_type, "application/vnd.stonenote");
+    // Pin the public V1 contract independently of the encoder and decoder.
+    for mut c in [Canvas::default(), Canvas::paged(&[PageSize::A4]).unwrap()] {
+        let bytes = c.snapshot().unwrap().encode().unwrap();
+        assert_eq!(&bytes[..12], b"SNINK\x1a\r\n\x01\0\0\0");
+        assert_eq!(&bytes[..8], format.magic);
+        assert_eq!(bytes[8..12], format.version.to_le_bytes());
+    }
+}
+
 fn round_trip(c: &mut Canvas) -> Canvas {
     let bytes = c.snapshot().unwrap().encode().unwrap();
     let mut opened = Canvas::decode(&bytes).unwrap();

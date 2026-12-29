@@ -289,7 +289,7 @@ impl Scene {
             self.cursor.draw(
                 &mut pass,
                 &self.queue,
-                c.tool(),
+                c.effective_tool(),
                 target.cursor_dip,
                 size,
                 target.dpi,

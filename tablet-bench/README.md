@@ -11,6 +11,10 @@ cargo run --release --locked
 
 Pointer 和 Pointer Raw 需要驱动提供 Windows 笔输入，必要时在 Wacom 设置中启用 Windows Ink。连接支持 Wintab 的设备后，可用 `cargo test --release --locked wintab_driver -- --ignored --nocapture` 单独检查驱动。程序从系统目录动态加载 Wintab32.dll。
 
+## 侧键监视
+
+在顶部选择「侧键监视」，用鼠标开始和停止记录。可连续测试悬停、落笔、抬笔和失焦。导出的 CSV 保存在 `tablet-bench/experiments/side-buttons/`。参见[两端映射与复测步骤](../docs/pen-side-buttons.md)。
+
 ## 坐标映射实验
 
 默认打开「坐标映射」。普通模式开始采集，画 5 秒大 8 字。抬笔悬停按 **4**，用平时的方式开启精确模式，再按 **2** 画 5 秒。悬停按 **4**，关闭精确模式，按 **1** 再画 5 秒。按 **Esc** 保存。数字键只做标记，驱动模式仍由你切换。

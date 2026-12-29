@@ -1,11 +1,11 @@
-use super::{Session, guard};
-use stonenote_core::{BlendMode, Canvas, StrokeStyle};
+use super::{EditSession, Session, guard};
+use stonenote_core::{BlendMode, StrokeStyle};
 use stonenote_ink::{Brush, Geometry, Pipeline, Pressure};
 
 /// Command 14 uses the existing numeric command ABI. Decode all three
 /// values before updating the next pen, independent of the current tool.
 pub(super) fn set_pen_color(
-    canvas: &mut Canvas,
+    session: &mut EditSession,
     [rgb, opacity, blend]: [f64; 3],
 ) -> Result<(), String> {
     if !(0.0..=0xffffff as f64).contains(&rgb)
@@ -21,11 +21,11 @@ pub(super) fn set_pen_color(
         _ => return Err("未知颜色混合模式".into()),
     };
     let [_, r, g, b] = (rgb as u32).to_be_bytes();
-    canvas.set_pen_style(StrokeStyle {
+    session.set_pen_style(StrokeStyle {
         rgb: [r, g, b],
         opacity: opacity as u8,
         blend,
-        ..canvas.pen_style()
+        ..session.canvas().pen_style()
     });
     Ok(())
 }
@@ -87,44 +87,62 @@ extern "C" fn sn_configure(s: &mut Session, options: &InkSettings, out: *mut u16
     guard(out, -1, || {
         let (ink, geometry, aa) = options.decode()?;
         let scene = &mut s.gpu.scene;
-        s.canvas.set_pen_style(StrokeStyle {
+        s.edit.set_pen_style(StrokeStyle {
             brush: ink.brush,
-            ..s.canvas.pen_style()
+            ..s.edit.canvas().pen_style()
         });
-        if (s.canvas.pressure(), s.canvas.geometry(), scene.antialias)
-            != (ink.pressure, geometry, aa)
-        {
-            s.canvas.set_algorithms(ink.pressure, geometry);
+        s.edit.set_appearance(ink.pressure, geometry, options.gamma);
+        if scene.antialias != aa {
             scene.antialias = aa;
-            s.dirty = true;
+            s.edit.request_redraw();
         }
-        s.canvas.set_gamma(options.gamma);
         Ok(0)
     })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stonenote_session::{Phase, Pointer, PointerSample, PointerTool};
+
+    fn pen(phase: Phase, time: u64) -> PointerSample {
+        PointerSample {
+            pointer: Pointer {
+                device: 0,
+                id: 1,
+                tool: PointerTool::Pen,
+            },
+            phase,
+            time,
+            pos: [time as f64; 2],
+            pressure: None,
+            tilt: None,
+            in_contact: phase != Phase::Up,
+            cancelled: false,
+            buttons: Default::default(),
+            pan: false,
+        }
+    }
+
     #[test]
     fn color_command_is_atomic_and_latched_on_next_down() {
-        let mut c = Canvas::default();
+        let mut c = EditSession::new(1.try_into().unwrap());
         let style = StrokeStyle {
             brush: Brush::Fixed { width: 7.5 },
             ..Default::default()
         };
         c.set_pen_style(style);
-        let id = c.contact(1, 1, [1.; 2], None, false);
+        let id = c.pointer(pen(Phase::Down, 1));
         set_pen_color(&mut c, [0xffe000 as f64, 166., 1.]).unwrap();
-        assert_eq!(c.contact(1, 2, [2.; 2], None, false), id);
-        c.end(1);
-        assert_eq!(c.strokes()[0].style(), style);
+        assert_eq!(c.pointer(pen(Phase::Move, 2)), id);
+        c.pointer(pen(Phase::Up, 2));
+        assert_eq!(c.canvas().strokes()[0].style(), style);
         let marker = StrokeStyle {
             rgb: [255, 224, 0],
             opacity: 166,
             blend: BlendMode::Multiply,
             ..style
         };
-        assert_eq!(c.pen_style(), marker);
+        assert_eq!(c.canvas().pen_style(), marker);
         for invalid in [
             [f64::NAN, 255., 0.],
             [-1., 255., 0.],
@@ -136,31 +154,31 @@ mod tests {
             [0., 10., 2.],
         ] {
             assert!(set_pen_color(&mut c, invalid).is_err());
-            assert_eq!(c.pen_style(), marker);
+            assert_eq!(c.canvas().pen_style(), marker);
         }
-        c.contact(1, 3, [3.; 2], None, false);
-        c.end(1);
-        assert_eq!(c.strokes()[1].style(), marker);
-        assert!(c.undo());
-        let revision = c.edit_revision();
+        c.pointer(pen(Phase::Down, 3));
+        c.pointer(pen(Phase::Up, 3));
+        assert_eq!(c.canvas().strokes()[1].style(), marker);
+        assert!(c.command(crate::Command::Undo, 4, [640., 480.]));
+        let revision = c.canvas().edit_revision();
         set_pen_color(&mut c, [0x171c24 as f64, 255., 0.]).unwrap();
-        assert_eq!(c.pen_style(), style);
-        assert_eq!(c.edit_revision(), revision);
-        assert!(c.redo());
-        assert_eq!(c.strokes()[1].style(), marker);
+        assert_eq!(c.canvas().pen_style(), style);
+        assert_eq!(c.canvas().edit_revision(), revision);
+        assert!(c.command(crate::Command::Redo, 5, [640., 480.]));
+        assert_eq!(c.canvas().strokes()[1].style(), marker);
     }
 
     #[test]
     fn changing_pen_color_does_not_end_an_eraser_gesture() {
-        let mut c = Canvas::default();
+        let mut c = EditSession::new(1.try_into().unwrap());
         let tool = stonenote_core::Tool::AreaEraser { diameter_dip: 10 };
         c.set_tool(tool);
-        c.contact(1, 1, [0.; 2], None, false);
+        c.pointer(pen(Phase::Down, 1));
         set_pen_color(&mut c, [0x0152fa as f64, 77., 0.]).unwrap();
-        assert_eq!(c.pen_style().rgb, [1, 82, 250]);
-        assert_eq!(c.tool(), tool);
-        assert!(c.is_erasing(1));
-        assert!(!c.can_undo());
+        assert_eq!(c.canvas().pen_style().rgb, [1, 82, 250]);
+        assert_eq!(c.canvas().tool(), tool);
+        assert!(c.canvas().is_erasing(1));
+        assert!(!c.canvas().can_undo());
     }
     const BASE: InkSettings = InkSettings {
         brush: 0,

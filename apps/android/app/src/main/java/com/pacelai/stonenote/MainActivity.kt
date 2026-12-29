@@ -1,47 +1,145 @@
 package com.pacelai.stonenote
 
+import android.app.Application
+import android.hardware.input.InputManager
 import android.os.Bundle
+import android.view.MotionEvent
+import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.pacelai.stonenote.runtime.PenRenderer
+import com.pacelai.stonenote.runtime.History
+import com.pacelai.stonenote.runtime.PageInfo
+import com.pacelai.stonenote.runtime.InkPreset
+import com.pacelai.stonenote.runtime.InkTool
 import com.pacelai.stonenote.ui.theme.StoneNoteTheme
 
+// The session follows the editor across Activity recreation. The SurfaceView
+// is released with its composition, so the model never owns an old Activity.
+class CanvasModel(app: Application) : AndroidViewModel(app) {
+    var status by mutableStateOf<String?>("正在加载画布…")
+        private set
+    var history by mutableStateOf(History())
+        private set
+    var pages by mutableStateOf(PageInfo())
+        private set
+    val renderer = PenRenderer(::updateStatus, { pages = it }) { history = it }
+    internal val files = DocumentController(app, renderer.documents)
+    private val presets = listOf(
+        InkPreset(InkTool.Pen, 0xFF171C24.toInt(), 12.6),
+        InkPreset(InkTool.Highlighter, 0x80FFE34D.toInt(), 18.0),
+        InkPreset(InkTool.StrokeEraser, 0, 24.0),
+        InkPreset(InkTool.AreaEraser, 0, 24.0),
+    ).associateBy { it.tool }.toMutableMap()
+    var current by mutableStateOf(presets.getValue(InkTool.Pen))
+        private set
+    var eraser by mutableStateOf(InkTool.StrokeEraser)
+        private set
+    var fingerWriting by mutableStateOf(false)
+        private set
+
+    fun choose(tool: InkTool) = applyPreset(presets.getValue(tool))
+
+    fun applyPreset(preset: InkPreset) {
+        if (!renderer.ready) return
+        presets[preset.tool] = preset
+        if (preset.tool.eraser) eraser = preset.tool
+        current = preset
+        renderer.select(preset)
+    }
+
+    fun toggleFingerWriting() {
+        if (!renderer.ready) return
+        fingerWriting = !fingerWriting
+        renderer.fingerWriting(fingerWriting)
+    }
+
+    private fun updateStatus() {
+        if (!renderer.ready) renderer.resetGestures()
+        status = renderer.error?.let { "画布加载失败\n$it" }
+            ?: if (renderer.ready) null else "正在加载画布…"
+    }
+
+    override fun onCleared() = files.close(renderer::shutdown)
+}
+
 class MainActivity : ComponentActivity() {
+    internal val editor by lazy { ViewModelProvider(this)[CanvasModel::class.java] }
+    private val input by lazy { getSystemService(InputManager::class.java)!! }
+
+    override fun onResume() {
+        super.onResume()
+        input.registerInputDeviceListener(editor.renderer, null)
+    }
+
+    override fun onPause() {
+        editor.renderer.cancelInput()
+        editor.files.flush()
+        input.unregisterInputDeviceListener(editor.renderer)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) editor.renderer.cancelInput()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            StoneNoteTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
+            StoneNoteTheme(darkTheme = false, dynamicColor = false) {
+                val notifications = androidx.compose.runtime.remember { androidx.compose.material3.SnackbarHostState() }
+                FileMessages(editor, notifications)
+                Scaffold(snackbarHost = { androidx.compose.material3.SnackbarHost(notifications) }) { padding ->
+                    Column(Modifier.fillMaxSize().padding(padding)) {
+                        DocumentBar(editor)
+                        Box(Modifier.fillMaxSize()) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { context ->
+                                    object : SurfaceView(context) {
+                                        override fun onTouchEvent(event: MotionEvent) =
+                                            editor.renderer.touch(this, event)
+                                    }.apply {
+                                        setAutoHandwritingEnabled(false)
+                                        contentDescription = "StoneNote 画布"
+                                        editor.renderer.bind(this)
+                                    }
+                                },
+                                onRelease = editor.renderer::unbind,
+                            )
+                            FloatingTools(editor)
+                            editor.status?.let { status ->
+                                Surface(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    shape = MaterialTheme.shapes.medium,
+                                ) {
+                                    Text(status, Modifier.padding(16.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    StoneNoteTheme {
-        Greeting("Android")
     }
 }
