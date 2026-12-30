@@ -13,6 +13,13 @@ pub(super) struct RangeEdit {
 }
 
 impl RangeEdit {
+    pub fn insert(start: usize, restore: Vec<Stroke>) -> Self {
+        Self {
+            start,
+            count: 0,
+            restore,
+        }
+    }
     pub fn remove(start: usize) -> Self {
         Self {
             start,

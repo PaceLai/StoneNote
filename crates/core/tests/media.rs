@@ -579,3 +579,76 @@ fn sparse_journal_resolves_groups_after_unchanged_runs_and_page_moves() {
     assert!(c.edit_elements(0, &[a], Edit::Ungroup));
     verify(&mut c);
 }
+
+#[test]
+fn repeated_paste_shares_originals_but_has_distinct_ids_and_recoverable_groups() {
+    use stonenote_core::{Element, ElementEdit, Transform};
+    let dir = Temp::new();
+    let path = dir.0.join("clipboard.snr");
+    let mut c = Canvas::default();
+    line(&mut c);
+    let a = Element::Ink(c.strokes()[0].id());
+    let r = pdf();
+    let b = Element::Object(c.insert_object(0, r.source(7).unwrap(), pos()).unwrap());
+    let d = Element::Object(c.insert_object(0, r.source(8).unwrap(), pos()).unwrap());
+    assert!(c.edit_elements(0, &[a, b, d], ElementEdit::GroupAt(1.2)));
+    let mut j = Journal::default()
+        .capture(&mut c)
+        .unwrap()
+        .write(&path)
+        .unwrap();
+    let first = bytes(&mut c);
+    let clip = c.copy_elements(0, &[b]).unwrap();
+    assert_eq!(bytes(&mut c), first);
+    for i in 1..=2 {
+        let ids = c.paste_elements(0, &clip, Transform::default()).unwrap();
+        let groups = c.groups(0).unwrap();
+        assert_eq!(groups.len(), i + 1);
+        assert_ne!(groups[0].id(), groups[i].id());
+        assert_eq!(groups[i].members(), ids);
+        assert_eq!(groups[i].angle(), 1.2);
+        assert_ne!(ids[0], a);
+        assert_eq!(
+            c.strokes()[0].samples().as_ptr(),
+            c.strokes()[i].samples().as_ptr()
+        );
+        for k in 0..2 {
+            let o = &c.media(0).unwrap().objects()[2 * i + k];
+            assert_eq!(o.source().page(), 7 + k as u32);
+            assert_eq!(o.placement(), pos());
+            assert!(Arc::ptr_eq(o.source().resource(), &r));
+        }
+        let saved = bytes(&mut c);
+        assert_eq!(bytes(&mut Canvas::decode(&saved).unwrap()), saved);
+        j = j.capture(&mut c).unwrap().write(&path).unwrap();
+        assert_eq!(bytes(&mut load(&path).unwrap().canvas), saved);
+        assert!(c.undo());
+        assert_eq!(c.stroke_count(), i);
+        assert!(c.redo());
+        assert_eq!(bytes(&mut c), saved);
+    }
+    assert!(c.undo() && c.undo());
+    assert_eq!(bytes(&mut c), first);
+}
+
+#[test]
+fn paste_earlier_eraser_piece_after_later_piece_restarts_sample_group() {
+    use stonenote_core::{Element, Transform};
+    let mut c = Canvas::default();
+    for i in 0..=100 {
+        c.contact(1, i, [i as f64, 20.], Some(0.5), false);
+    }
+    c.end(1);
+    c.set_tool(Tool::AreaEraser { diameter_dip: 8 });
+    c.contact(2, 120, [50., 20.], None, false);
+    c.end(2);
+    assert_eq!(c.stroke_count(), 2);
+    let clip = c
+        .copy_elements(0, &[Element::Ink(c.strokes()[0].id())])
+        .unwrap();
+    c.paste_elements(0, &clip, Transform::default()).unwrap();
+    c.paste_elements(0, &clip, Transform::default()).unwrap();
+    let new = Canvas::decode(&bytes(&mut c)).unwrap();
+    assert_eq!(new.stroke_count(), 4);
+    assert_eq!(new.strokes()[0].samples(), new.strokes()[3].samples());
+}

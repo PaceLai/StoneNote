@@ -17,6 +17,38 @@ fn at(r: &Raster, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn rotated_cropped_clipboard_export_excludes_other_objects_pages_and_camera() {
+    use stonenote_core::{Canvas, Element};
+    use stonenote_media::{export_png, read_import};
+    let pdf = source(support::pdf(), Kind::Pdf { pages: 2 });
+    let mut c = Canvas::default();
+    let p = Placement {
+        origin: [400., 200.],
+        x_axis: [0., 1.],
+        y_axis: [-1., 0.],
+        crop: Some([[0., 0.], [40., 10.]]),
+    };
+    let id = c.insert_object(0, pdf.clone(), p).unwrap();
+    c.insert_object(0, pdf.resource().source(1).unwrap(), Placement::default())
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("sn-clip-{}.png", std::process::id()));
+    let export = |c: &mut Canvas| {
+        let f = c.copy_elements(0, &[Element::Object(id)]).unwrap();
+        export_png(&f, &path).unwrap();
+        let image = read_import(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        image
+    };
+    let image = export(&mut c);
+    assert_eq!(image.pdf_pages(), 0);
+    let r = decode(&image.original.source(0).unwrap(), 1., Limits::default()).unwrap();
+    assert_eq!(r.size(), [20, 80]);
+    assert_eq!(at(&r, 15, 4), [255, 0, 0, 255]);
+    c.zoom(1, [200., 200.], 30.);
+    assert_eq!(image.original.bytes(), export(&mut c).original.bytes());
+}
+
+#[test]
 fn pdf_source_coordinates_are_stable_across_resolution() {
     let pdf = source(support::pdf(), Kind::Pdf { pages: 2 });
     let placement = Placement {

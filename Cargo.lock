@@ -1256,6 +1256,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "stonenote-clipboard"
+version = "0.0.9"
+dependencies = [
+ "stonenote-core",
+ "stonenote-media",
+ "stonenote-session",
+]
+
+[[package]]
 name = "stonenote-core"
 version = "0.0.9"
 dependencies = [
@@ -1268,6 +1277,7 @@ dependencies = [
 name = "stonenote-ffi"
 version = "0.0.9"
 dependencies = [
+ "stonenote-clipboard",
  "stonenote-core",
  "stonenote-ink",
  "stonenote-media",
@@ -1302,6 +1312,7 @@ dependencies = [
  "hayro",
  "image",
  "stonenote-core",
+ "stonenote-ink",
 ]
 
 [[package]]
@@ -1309,6 +1320,7 @@ name = "stonenote-platform-android"
 version = "0.0.9"
 dependencies = [
  "pollster",
+ "stonenote-clipboard",
  "stonenote-core",
  "stonenote-ink",
  "stonenote-media",

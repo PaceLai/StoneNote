@@ -18,6 +18,9 @@ internal object NativeInk {
     external fun edit(op: Int, argb: Int, width: Double, time: Long): Int
     external fun editInfo(buffer: ByteBuffer): Int
     external fun history(): Int
+    external fun clipBegin(mode: Int, x: Double, y: Double): Int
+    external fun clipPrepare(key: Int, buffer: ByteBuffer, length: Int): Int
+    external fun clipCommit(key: Int): Int
     external fun captureFile(paged: Boolean, log: Boolean): Int
     external fun finishFile(paged: Boolean, key: Int): Int
     external fun installFile(key: Int, replace: Boolean): Int

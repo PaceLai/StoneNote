@@ -277,6 +277,10 @@ private fun ToolButtons(model: CanvasModel) {
         }
         if (count > 0) Text("已选 $count" + if (count == 32767) "+" else "", fontSize = 13.sp, color = Muted)
         MenuButton(if (state.selected) "对象" else "选区") { close ->
+            DropdownMenuItem(text = { Text("粘贴") }, onClick = { close(); model.files.clip(ClipAction.Paste) })
+            if (remember { model.files.clipboard.editable() }) {
+                DropdownMenuItem(text = { Text("粘贴为图片") }, onClick = { close(); model.files.clip(ClipAction.Image) })
+            }
             if (state.selected) for ((action, label) in listOf(Edit.Raise to "上移一层", Edit.Lower to "下移一层",
                 Edit.Rotate to "旋转 90°")) {
                 DropdownMenuItem(text = { Text(label) },
@@ -394,6 +398,8 @@ private fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime.
                 SelectionSetting(model, true)
                 Separator()
             }
+            TextButton(onClick = { model.files.clip(ClipAction.Copy) }) { Text("复制") }
+            TextButton(onClick = { model.files.clip(ClipAction.Cut) }) { Text("剪切") }
             if (box.canGroup) TextButton(onClick = { model.renderer.perform(Edit.Group) }) { Text("组合") }
             if (box.canUngroup) TextButton(onClick = { model.renderer.perform(Edit.Ungroup) }) { Text("解组") }
             TextButton(onClick = { model.renderer.perform(Edit.Rotate) }) { Text("转 90°") }

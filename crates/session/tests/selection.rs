@@ -539,3 +539,44 @@ fn top_paper_edge_uses_visible_knob_and_keeps_absolute_angle() {
     trace(&mut s, &[knob, [40., 16.]]);
     assert!((s.edit_info()[5] - 90.).abs() < 1e-8);
 }
+
+#[test]
+fn clipboard_destinations_are_page_local_and_guarded_against_replacement() {
+    let mut c = Canvas::default();
+    let a = line(&mut c, [5., 20.], [205., 20.]);
+    let mut s = editor(c);
+    trace(&mut s, &[[40., 20.]]);
+    let state = s.canvas().content_state();
+    let (f, guard) = s.copy_selection().unwrap();
+    assert_eq!(s.canvas().content_state(), state);
+    let stale = s.paste_target([100.; 2], None).unwrap();
+    s.selection_command(44);
+    assert!(!s.finish_cut(&guard));
+    assert_eq!(s.canvas().stroke_count(), 1);
+    trace(&mut s, &[[40., 20.]]);
+    assert_eq!(s.selected_elements(), [a]);
+    let (_, cut) = s.copy_selection().unwrap();
+    assert!(s.finish_cut(&cut));
+    assert!(s.command(Command::Undo, 5, [300.; 2]));
+    assert!(s.canvas().can_redo());
+    s.install(&mut Canvas::paged(&[PageSize::new([100.; 2]).unwrap(); 2]).unwrap())
+        .unwrap();
+    assert!(!s.paste(stale, "a", &f));
+    assert!(s.paste_target([100.; 2], Some([20., 110.])).is_none());
+    let dest = s.paste_target([100.; 2], Some([40., 180.])).unwrap();
+    assert!(s.paste(dest, "a", &f));
+    assert!(s.canvas().strokes_on(0).is_empty());
+    let pasted = &s.canvas().strokes_on(1)[0];
+    assert_eq!(s.selected_elements(), [Element::Ink(pasted.id())]);
+    assert_ne!(a, s.selected_elements()[0]);
+    assert!((pasted.transform().scale() * 212.6 - 95.).abs() < 1e-5);
+    assert!((pasted.origin()[1] - 56.).abs() < 1e-6);
+    let (placed, _) = s.copy_selection().unwrap();
+    let [lo, hi] = placed.bounds(s.canvas().pressure()).unwrap();
+    assert!(lo[0] >= -1e-5 && hi[0] <= 100.);
+    assert!((hi[0] - lo[0] - 95.).abs() < 1e-5);
+    assert!(s.command(Command::Undo, 6, [100.; 2]));
+    assert_eq!(s.canvas().stroke_count(), 0);
+    assert!(s.command(Command::Redo, 7, [100.; 2]));
+    assert_eq!(s.canvas().stroke_count(), 1);
+}

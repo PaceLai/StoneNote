@@ -215,6 +215,8 @@ public sealed partial class MainWindow : Window
             var flags = (FrameFlags)result;
             UpdateObjectTools(flags);
             UpdateEditBar();
+            if (sn_context(session, out double cx, out double cy) != 0 && !dialogOpen)
+                queue.TryEnqueue(() => PasteMenu(cx, cy));
             if ((flags & FrameFlags.Retry) != 0 && !retry.IsEnabled) retry.Start();
             bool isPaged = (flags & FrameFlags.Paged) != 0;
             if (isPaged != paged)

@@ -3,7 +3,7 @@
 mod codec;
 mod container;
 pub(crate) use codec::LIMIT;
-pub(crate) use container::prepare_import;
+pub(crate) use container::{can_append, prepare_import};
 pub mod recovery;
 use crate::{Appearance, Canvas, PageSize, RawSample, Stroke, StrokeId, StrokeStyle, View};
 use std::{

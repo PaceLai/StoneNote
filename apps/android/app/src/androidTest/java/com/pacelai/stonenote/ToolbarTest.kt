@@ -18,6 +18,72 @@ import org.junit.runner.RunWith
 class ToolbarTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun clipboardCutAcrossDocumentsLongPressAndImage() {
+        compose.waitUntil(15_000) { compose.activity.editor.status == null && compose.activity.hasWindowFocus() }
+        val a = compose.activity
+        val m = a.editor
+        val pen = compose.runOnIdle { CanvasTest.Pen(a, a.window.decorView.allViews.filterIsInstance<SurfaceView>().single()) }
+        fun drag(x: Int, y: Int, u: Int, v: Int) = compose.runOnIdle {
+            pen.send(MotionEvent.ACTION_DOWN, x, y)
+            pen.send(MotionEvent.ACTION_MOVE, u, v)
+            pen.send(MotionEvent.ACTION_UP, u, v, 0f)
+        }
+        fun click(label: String) = compose.onNodeWithText(label).performScrollTo().performClick()
+        fun done() {
+            compose.waitUntil(8_000) { !m.files.busy }
+            assertNull(m.files.error)
+        }
+        drag(30, 45, 65, 45)
+        drag(30, 65, 65, 65)
+        compose.runOnIdle { m.renderer.perform(Edit.Rectangle) }
+        compose.waitUntil(4_000) { m.history.shape == 1 }
+        drag(20, 35, 75, 75)
+        compose.waitUntil(4_000) { m.history.box?.canGroup == true }
+        click("组合")
+        compose.waitUntil(4_000) { m.history.box?.canUngroup == true }
+        click("剪切")
+        done()
+        compose.waitUntil(4_000) { m.history.box == null }
+        compose.onNodeWithContentDescription("撤销").performClick()
+        compose.waitUntil(4_000) { m.history.canRedo }
+        compose.onNodeWithText("画布").performClick()
+        compose.onNodeWithText("分页文档").performClick()
+        compose.waitUntil(4_000) { m.pages.paged }
+        compose.runOnIdle { pen.send(MotionEvent.ACTION_DOWN, 45, 50, tool = MotionEvent.TOOL_TYPE_FINGER) }
+        compose.waitUntil(4_000) { compose.onAllNodesWithText("粘贴为图片").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { pen.send(MotionEvent.ACTION_UP, 45, 50, 0f, tool = MotionEvent.TOOL_TYPE_FINGER) }
+        compose.onNodeWithText("粘贴").performClick()
+        done()
+        compose.waitUntil(4_000) { m.history.box?.canUngroup == true && m.history.selectionCount == 2 }
+        click("复制")
+        done()
+        // A fast Ctrl+V while a new export is still running must be ordered
+        // after that export and must not disappear behind the file busy flag.
+        compose.runOnIdle {
+            m.files.clip(ClipAction.Copy)
+            val key = android.view.KeyEvent.KEYCODE_V
+            assertTrue(a.onKeyShortcut(key, android.view.KeyEvent(0, 0, 0, key, 0,
+                android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_SHIFT_ON)))
+        }
+        done()
+        compose.waitUntil(4_000) { m.history.selected && m.history.selectionCount == 1 }
+        // Foreign URI without an internal token, like a screenshot provider.
+        compose.runOnIdle {
+            val system = a.getSystemService(android.content.ClipboardManager::class.java)!!
+            val image = java.io.File(a.cacheDir, "clipboard/png/test-image.png")
+            a.contentResolver.openInputStream(system.primaryClip!!.getItemAt(0).uri!!)!!.use { stream ->
+                image.outputStream().use { stream.copyTo(it) }
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(a, a.packageName + ".clipboard", image)
+            system.setPrimaryClip(android.content.ClipData.newUri(a.contentResolver, "image", uri))
+            m.renderer.perform(Edit.Deselect)
+        }
+        compose.waitUntil(4_000) { m.history.box == null }
+        compose.runOnIdle { m.files.clip(ClipAction.Paste) }
+        done()
+        compose.waitUntil(4_000) { m.history.selected && m.history.selectionCount == 1 }
+    }
+
     @Test fun floatingSelectionEditsInkAndRetainsPreset() {
         compose.waitUntil(15_000) { compose.activity.editor.status == null && compose.activity.hasWindowFocus() }
         val model = compose.activity.editor

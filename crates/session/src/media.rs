@@ -3,8 +3,8 @@ mod insert;
 mod selection;
 use crate::Session;
 pub use insert::Insertion;
-pub use selection::ObjectAction;
 pub(super) use selection::Selection;
+pub use selection::{CutGuard, Destination, ObjectAction};
 use std::sync::Arc;
 use stonenote_core::{
     PageFit, Point,

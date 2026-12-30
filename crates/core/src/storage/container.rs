@@ -31,40 +31,66 @@ fn import_with_limit(
     sheets: usize,
     limit: u64,
 ) -> Option<()> {
-    let mut total = 24
-        + 4
-        + 9 * canvas.document.contents.len() as u64
-        + canvas
+    let added = placements.map(object_cost).sum::<u64>() + (16 + 8 + 9) * sheets as u64;
+    fits([canvas], Some(incoming), added, limit)
+}
+
+fn object_cost(p: Placement) -> u64 {
+    OBJECT as u64 + if p.crop.is_some() { 32 } else { 0 }
+}
+
+pub(crate) fn can_append(canvas: &Canvas, fragment: &Canvas) -> bool {
+    // The fragment has one infinite surface. Exclude its header, empty index
+    // and ink envelope. Separate support groups are a safe upper bound.
+    fits(
+        [canvas, fragment],
+        None,
+        0,
+        LIMIT as u64 + 24 + 4 + 9 + 50 + 8,
+    )
+    .is_some()
+}
+
+fn fits<'a>(
+    canvases: impl IntoIterator<Item = &'a Canvas>,
+    incoming: Option<&Arc<Resource>>,
+    mut total: u64,
+    limit: u64,
+) -> Option<()> {
+    let mut seen = HashMap::new();
+    for canvas in canvases {
+        total += 24
+            + 4
+            + 9 * canvas.document.contents.len() as u64
+            + canvas
+                .document
+                .contents
+                .iter()
+                .flat_map(|p| p.groups.iter())
+                .map(|g| 12 + 5 * g.members().len() as u64)
+                .sum::<u64>()
+            + codec::ink_bytes(canvas);
+        for object in canvas
             .document
             .contents
             .iter()
-            .flat_map(|p| p.groups.iter())
-            .map(|g| 12 + 5 * g.members().len() as u64)
-            .sum::<u64>()
-        + (16 + 8 + 9) * sheets as u64
-        + codec::ink_bytes(canvas);
-    let mut seen = HashSet::new();
-    let cost = |p: Placement| OBJECT as u64 + if p.crop.is_some() { 32 } else { 0 };
-    for object in canvas
-        .document
-        .contents
-        .iter()
-        .flat_map(|page| page.media.all())
-    {
-        let resource = object.source().resource();
-        if seen.insert(resource.id()) {
-            total += ENTRY as u64 + resource.bytes().len() as u64;
-            if resource.id() == incoming.id() && incoming.kind() != resource.kind() {
-                return None;
+            .flat_map(|page| page.media.all())
+        {
+            let resource = object.source().resource();
+            match seen.insert(resource.id(), resource.kind()) {
+                None => total += ENTRY as u64 + resource.bytes().len() as u64,
+                Some(kind) if kind != resource.kind() => return None,
+                _ => {}
             }
+            total += object_cost(object.placement());
         }
-        total += cost(object.placement());
     }
-    if !seen.contains(&incoming.id()) {
-        total += ENTRY as u64 + incoming.bytes().len() as u64;
-    }
-    for p in placements {
-        total += cost(p);
+    if let Some(r) = incoming {
+        match seen.get(&r.id()) {
+            None => total += ENTRY as u64 + r.bytes().len() as u64,
+            Some(kind) if *kind != r.kind() => return None,
+            _ => {}
+        }
     }
     (total <= limit).then_some(())
 }

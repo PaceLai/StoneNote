@@ -15,6 +15,7 @@ use stonenote_core::{
 use stonenote_session::{Session, StagedDocument};
 
 enum Job {
+    Clip(Box<stonenote_clipboard::Job>),
     Save(Snapshot),
     Log(Batch),
     Saved(SavePoint),
@@ -49,6 +50,31 @@ fn take(key: i32) -> Result<Job, String> {
         .jobs
         .remove(&key)
         .ok_or_else(|| "文件任务已结束。".into())
+}
+
+pub fn clip_begin(
+    s: &mut Session,
+    mode: i32,
+    extent: [f64; 2],
+    at: Option<[f64; 2]>,
+) -> Result<i32, String> {
+    Ok(put(Job::Clip(Box::new(stonenote_clipboard::Job::begin(
+        s, mode, extent, at,
+    )?))))
+}
+pub fn clip_prepare(key: i32, path: &Path) -> Result<i32, String> {
+    let Job::Clip(mut job) = take(key)? else {
+        return Err("剪贴板任务无效。".into());
+    };
+    let result = job.prepare(path)?;
+    JOBS.lock().unwrap().jobs.insert(key, Job::Clip(job));
+    Ok(result)
+}
+pub fn clip_commit(s: &mut Session, key: i32) -> Result<i32, String> {
+    let Job::Clip(mut job) = take(key)? else {
+        return Err("剪贴板任务无效。".into());
+    };
+    job.commit(s)
 }
 
 pub fn release(key: i32) {
@@ -181,6 +207,27 @@ mod tests {
                 pan: false,
             });
         }
+    }
+
+    #[test]
+    fn clipboard_handle_is_single_use_and_cut_revalidates_after_publish() {
+        let mut s = note();
+        dot(&mut s, 42.);
+        s.set_selecting(true);
+        dot(&mut s, 42.);
+        let dir = std::env::temp_dir().join(format!("sn-jni-clip-{}", std::process::id()));
+        let base = dir.join("0123456789abcdef0123456789abcdef");
+        let key = clip_begin(&mut s, 1, [200.; 2], None).unwrap();
+        clip_prepare(key, &base).unwrap();
+        s.selection_command(44);
+        assert!(clip_commit(&mut s, key).is_err());
+        assert_eq!(s.canvas().stroke_count(), 1);
+        let key = clip_begin(&mut s, 2, [200.; 2], None).unwrap();
+        clip_prepare(key, &base).unwrap();
+        clip_commit(&mut s, key).unwrap();
+        assert!(clip_commit(&mut s, key).is_err());
+        assert_eq!(s.canvas().stroke_count(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

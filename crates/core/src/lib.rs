@@ -4,7 +4,9 @@ mod content;
 mod document;
 mod elements;
 mod history;
-pub use elements::{Element, ElementEdit, ElementPreview, Group, GroupId, rotation_handle};
+pub use elements::{
+    Element, ElementEdit, ElementPreview, Fragment, Group, GroupId, rotation_handle,
+};
 mod layout;
 pub mod media;
 mod pages;

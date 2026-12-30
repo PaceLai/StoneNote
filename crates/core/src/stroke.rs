@@ -63,6 +63,17 @@ impl Stroke {
         }
     }
 
+    pub(super) fn duplicate(&self) -> Option<Self> {
+        let Source::Shared(raw, span) = &self.source else {
+            return None;
+        };
+        Some(Self {
+            id: StrokeId::next(),
+            source: Source::Shared(raw.clone(), *span),
+            ..*self
+        })
+    }
+
     // Move the Vec header, never the samples. Called only for finished ink.
     pub(super) fn share(&mut self) -> (Arc<Vec<RawSample>>, Span) {
         if let Source::Owned(raw) = &mut self.source {

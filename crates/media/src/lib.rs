@@ -1,8 +1,10 @@
 //! CPU-only decoding of immutable document originals.
 //! These synchronous operations belong on a worker, never in Scene::render.
+mod export;
 mod fonts;
+pub use export::{export_png, measure};
 mod import;
-pub use import::read_import;
+pub use import::{read_image, read_import};
 mod pdf;
 pub mod tiles;
 

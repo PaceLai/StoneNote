@@ -15,6 +15,10 @@ public sealed partial class MainWindow
 
     private void SetupTools()
     {
+        Shortcut(VirtualKey.C, () => Clip(ClipAction.Copy), true);
+        Shortcut(VirtualKey.X, () => Clip(ClipAction.Cut), true);
+        Shortcut(VirtualKey.V, () => Clip(ClipAction.Paste), true);
+        Shortcut(VirtualKey.V, () => Clip(ClipAction.Image), true, true);
         Shortcut(VirtualKey.V, () => Tick(Command.SelectObject));
         Shortcut(VirtualKey.Delete, () => { if (selecting) Tick(Command.RemoveObject); });
         Shortcut(VirtualKey.Escape, () => { if (selecting) SelectTool(false); });

@@ -1,5 +1,7 @@
+mod clipboard;
 mod region;
 use crate::Session;
+pub use clipboard::{CutGuard, Destination};
 use region::Region;
 use std::collections::HashSet;
 use std::{collections::HashMap, sync::Arc};
@@ -72,6 +74,7 @@ struct Chosen {
 }
 #[derive(Default)]
 pub(crate) struct Selection {
+    last_paste: Option<(String, clipboard::Destination, u32)>,
     options: Options,
     chosen: Option<Chosen>,
     modifier: Option<Operation>,

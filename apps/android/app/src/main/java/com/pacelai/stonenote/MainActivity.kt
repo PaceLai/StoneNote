@@ -4,6 +4,13 @@ import android.app.Application
 import android.hardware.input.InputManager
 import android.os.Bundle
 import android.view.MotionEvent
+import android.view.KeyEvent
+import android.view.GestureDetector
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.platform.LocalDensity
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -42,7 +49,7 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
     var pages by mutableStateOf(PageInfo())
         private set
     val renderer = PenRenderer(::updateStatus, { pages = it }) { history = it }
-    internal val files = DocumentController(app, renderer.documents)
+    internal val files = DocumentController(app, renderer.documents) { pages.layout }
     init {
         renderer.mediaWarning = { files.message = "部分图片或 PDF 未能完整显示。请检查文件或缩小视图。" }
     }
@@ -105,6 +112,21 @@ class MainActivity : ComponentActivity() {
         if (!hasFocus) editor.renderer.cancelInput()
     }
 
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
+            currentFocus !is android.widget.EditText && editor.renderer.ready) {
+            val action = when (keyCode) {
+                KeyEvent.KEYCODE_C -> ClipAction.Copy
+                KeyEvent.KEYCODE_X -> ClipAction.Cut
+                KeyEvent.KEYCODE_V -> if (event.isShiftPressed) ClipAction.Image else ClipAction.Paste
+                else -> return super.onKeyShortcut(keyCode, event)
+            }
+            if (event.repeatCount == 0) editor.files.clip(action)
+            return true
+        }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -116,12 +138,35 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize().padding(padding)) {
                         DocumentBar(editor)
                         Box(Modifier.fillMaxSize()) {
+                            var menu by remember { mutableStateOf<Pair<Float, Float>?>(null) }
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { context ->
                                     object : SurfaceView(context) {
-                                        override fun onTouchEvent(event: MotionEvent) =
-                                            editor.renderer.touch(this, event)
+                                        private var held = false
+                                        private var eligible = false
+                                        private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                                            override fun onDown(e: MotionEvent) = true
+                                            override fun onLongPress(e: MotionEvent) {
+                                                if (!eligible || !isAttachedToWindow || !hasWindowFocus()) return
+                                                held = true
+                                                editor.renderer.cancelInput(e.deviceId)
+                                                menu = e.x to e.y
+                                            }
+                                        })
+                                        override fun onTouchEvent(event: MotionEvent): Boolean {
+                                            val down = event.actionMasked == MotionEvent.ACTION_DOWN
+                                            val finger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                                            if (down) {
+                                                held = false
+                                                eligible = finger && (!editor.fingerWriting || editor.history.selecting)
+                                            }
+                                            if (!finger || event.pointerCount > 1) eligible = false
+                                            if (finger) gestures.onTouchEvent(event)
+                                            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                                                event.actionMasked == MotionEvent.ACTION_CANCEL) eligible = false
+                                            return (held && finger) || editor.renderer.touch(this, event)
+                                        }
                                     }.apply {
                                         setAutoHandwritingEnabled(false)
                                         contentDescription = "StoneNote 画布"
@@ -130,6 +175,21 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRelease = editor.renderer::unbind,
                             )
+                            menu?.let { (x, y) ->
+                                val offset = with(LocalDensity.current) { DpOffset(x.toDp(), y.toDp()) }
+                                Box(Modifier.align(Alignment.TopStart)) {
+                                    DropdownMenu(true, { menu = null }, offset = offset) {
+                                        fun paste(action: ClipAction) {
+                                            menu = null
+                                            editor.files.clip(action, x.toDouble(), y.toDouble())
+                                        }
+                                        DropdownMenuItem(text = { Text("粘贴") }, onClick = { paste(ClipAction.Paste) })
+                                        if (remember { editor.files.clipboard.editable() }) {
+                                            DropdownMenuItem(text = { Text("粘贴为图片") }, onClick = { paste(ClipAction.Image) })
+                                        }
+                                    }
+                                }
+                            }
                             FloatingTools(editor)
                             editor.status?.let { status ->
                                 Surface(

@@ -17,7 +17,7 @@ internal fun documentKind(paged: Boolean) = if (paged) "分页文档" else "无�
 
 /** Main-thread state survives Activity recreation. File jobs are ordered with
  * checkpoints, including when a picker closes the Surface temporarily. */
-internal class DocumentController(app: Application, native: NativeDocuments) {
+internal class DocumentController(app: Application, native: NativeDocuments, private val layout: () -> Long) {
     private val ui = Handler(Looper.getMainLooper())
     private val store = DocumentStore(app.contentResolver, app.cacheDir,
         File(app.noBackupFilesDir, "recovery"), native)
@@ -40,6 +40,28 @@ internal class DocumentController(app: Application, native: NativeDocuments) {
         private set
     // Only the serial document worker owns and releases the native token.
     private var staged: NativeDocuments.Media? = null
+
+    internal val clipboard = ElementClipboard(app, native)
+
+    private data class Paste(val action: ClipAction, val x: Double, val y: Double, val layout: Long)
+    private val waitingPastes = ArrayDeque<Paste>()
+    private var clipRunning = false
+
+    fun clip(action: ClipAction, x: Double = Double.NaN, y: Double = Double.NaN) {
+        if (closed) return
+        if (busy) {
+            if (clipRunning && (action == ClipAction.Paste || action == ClipAction.Image)) {
+                waitingPastes.addLast(Paste(action, x, y, layout()))
+            }
+            return
+        }
+        val expected = clipboard.version()
+        clipRunning = true
+        submit {
+            val note = clipboard.run(action, x, y, expected)
+            if (note != null) post { message = note }
+        }
+    }
 
     fun readMedia(uri: Uri, target: PageInfo) = submit {
         val file = store.readMedia(uri)
@@ -100,7 +122,20 @@ internal class DocumentController(app: Application, native: NativeDocuments) {
             } catch (e: Exception) {
                 post { error = e.localizedMessage ?: "文件操作失败。" }
             } finally {
-                post { busy = false }
+                post {
+                    busy = false
+                    if (clipRunning) {
+                        clipRunning = false
+                        if (error != null) waitingPastes.clear()
+                        waitingPastes.removeFirstOrNull()?.let {
+                            if (it.layout == layout()) clip(it.action, it.x, it.y)
+                            else {
+                                waitingPastes.clear()
+                                error = "目标笔记已改变，请重新粘贴。"
+                            }
+                        }
+                    }
+                }
             }
         }
     }

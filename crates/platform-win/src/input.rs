@@ -58,6 +58,7 @@ pub enum Event {
         up: bool,
     },
     Wheel(Point, f64),
+    Context(Point),
     Hover(Option<Point>),
     Cancel,
     Error(String),
@@ -166,8 +167,8 @@ unsafe extern "system" fn proc(
             });
             emit(t, Event::Cancel);
         }
-        WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP
-        | WM_MOUSEMOVE => {
+        WM_RBUTTONUP | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN
+        | WM_MBUTTONUP | WM_MOUSEMOVE => {
             // Ignore mouse events promoted by the pen/touch stack.
             if unsafe { GetMessageExtraInfo().0 as u32 } & 0xffffff00 == 0xff515700 {
                 return LRESULT(0);
@@ -191,6 +192,10 @@ unsafe extern "system" fn proc(
                 return LRESULT(0);
             }
             let pos = [pt.x as f64 / d, pt.y as f64 / d];
+            if msg == WM_RBUTTONUP {
+                emit(t, Event::Context(pos));
+                return LRESULT(0);
+            }
             let down = matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN);
             let up = matches!(msg, WM_LBUTTONUP | WM_MBUTTONUP);
             if msg == WM_MOUSEMOVE

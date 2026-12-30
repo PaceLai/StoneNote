@@ -25,7 +25,7 @@ val nativeInk by tasks.registering(Exec::class) {
     workingDir(repo)
     inputs.files(repo.resolve("Cargo.lock"), repo.resolve("Cargo.toml"))
     inputs.dir(repo.resolve("third-party/hayro"))
-    listOf("platform-android", "ink", "core", "session", "media", "render").forEach {
+    listOf("platform-android", "ink", "core", "session", "media", "clipboard", "render").forEach {
         inputs.dir(repo.resolve("crates/$it"))
     }
     outputs.dir(dest)

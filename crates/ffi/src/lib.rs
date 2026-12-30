@@ -220,6 +220,7 @@ struct Session {
     input_suspended: bool,
     gpu: Renderer,
     edit: EditSession,
+    context: Option<[f64; 2]>,
     area: Area,
     dpi: f64,
     log: Vec<Record>,
@@ -304,6 +305,7 @@ impl Session {
                         pan,
                     });
                 }
+                Event::Context(pos) => self.context = Some(pos),
                 Event::Wheel(pos, steps) => {
                     edit.zoom(p.recv, pos, edit.canvas().view.zoom * 1.15f64.powf(steps));
                 }
@@ -556,6 +558,7 @@ extern "C" fn sn_open(
             media,
             input,
             input_suspended: false,
+            context: None,
             gpu,
             area,
             dpi: l.dpi,

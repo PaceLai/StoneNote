@@ -26,6 +26,53 @@ fn path(data: *const u16, len: usize) -> PathBuf {
     OsString::from_wide(unsafe { std::slice::from_raw_parts(data, len) }).into()
 }
 
+use stonenote_clipboard::Job as ClipJob;
+
+#[unsafe(no_mangle)]
+extern "C" fn sn_context(s: &mut Session, x: &mut f64, y: &mut f64) -> i32 {
+    if let Some([a, b]) = s.context.take() {
+        *x = a;
+        *y = b;
+        1
+    } else {
+        0
+    }
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_clip_begin(
+    s: &mut Session,
+    mode: i32,
+    x: f64,
+    y: f64,
+    out: *mut u16,
+) -> *mut ClipJob {
+    guard(out, ptr::null_mut(), || {
+        let extent = [s.area[2], s.area[3]].map(|n| n as f64 / s.dpi);
+        let job = ClipJob::begin(&mut s.edit, mode, extent, x.is_finite().then_some([x, y]))?;
+        Ok(Box::into_raw(Box::new(job)))
+    })
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_clip_prepare(
+    job: &mut ClipJob,
+    data: *const u16,
+    len: usize,
+    out: *mut u16,
+) -> i32 {
+    guard(out, -1, || job.prepare(&path(data, len)))
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_clip_commit(s: &mut Session, job: &mut ClipJob, out: *mut u16) -> i32 {
+    guard(out, -1, || job.commit(&mut s.edit))
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_clip_release(job: *mut ClipJob) {
+    // The host releases each non-null handle once, after all worker calls.
+    if !job.is_null() {
+        drop(unsafe { Box::from_raw(job) })
+    }
+}
+
 // Only the detached original and oriented dimensions cross from the worker.
 use stonenote_core::media::Import;
 use stonenote_session::media::Insertion;

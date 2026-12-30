@@ -5,6 +5,16 @@ use std::{fs::File, io::Read, path::Path, sync::Arc};
 use stonenote_core::media::{Import, Kind, Resource};
 
 pub fn read_import(path: &Path) -> Result<Import, String> {
+    read(path, true)
+}
+
+/// The system clipboard is an image channel. Reject other payloads before
+/// invoking any document parser, even when the provider claims image/png.
+pub fn read_image(path: &Path) -> Result<Import, String> {
+    read(path, false)
+}
+
+fn read(path: &Path, allow_pdf: bool) -> Result<Import, String> {
     let limits = Limits::default();
     let mut data = Vec::new();
     File::open(path)
@@ -12,6 +22,14 @@ pub fn read_import(path: &Path) -> Result<Import, String> {
         .map_err(|e| format!("无法读取媒体文件。{e}"))?;
     if data.len() > limits.input_bytes {
         return Err("原件超过 128 MiB，无法插入。".into());
+    }
+    if !allow_pdf
+        && !matches!(
+            image::guess_format(&data),
+            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+        )
+    {
+        return Err("剪贴板中没有可读取的 PNG 或 JPEG 图片。".into());
     }
     probe(data, limits).map_err(|e| {
         match e {

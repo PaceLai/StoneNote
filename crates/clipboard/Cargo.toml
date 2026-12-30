@@ -1,0 +1,9 @@
+[package]
+name = "stonenote-clipboard"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+stonenote-core.workspace = true
+stonenote-session.workspace = true
+stonenote-media = { path = "../media" }

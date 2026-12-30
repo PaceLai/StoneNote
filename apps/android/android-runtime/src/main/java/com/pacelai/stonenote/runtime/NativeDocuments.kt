@@ -37,6 +37,30 @@ class NativeDocuments internal constructor(
         return NativeInk.transferFile(write, arg, buffer, buffer.capacity()).checked()
     }
 
+    fun clipboard(mode: Int, x: Double, y: Double, base: File?, image: () -> File,
+                  beforeCommit: () -> Unit): Int {
+        val key = session { NativeInk.clipBegin(mode, x, y).checked() }
+        fun prepare(file: File): Int {
+            val buffer = pathBuffer(file)
+            return NativeInk.clipPrepare(key, buffer, buffer.capacity()).checked()
+        }
+        try {
+            var flags = base?.let { prepare(it) } ?: 4
+            if (flags == 4) {
+                val input = image()
+                try { flags = prepare(input) } finally { input.delete() }
+                if (base != null && mode == 2) flags = flags or 1
+            }
+            beforeCommit()
+            session {
+                if (NativeInk.clipCommit(key).checked() != 0) changed(true)
+            }
+            return flags
+        } finally {
+            NativeInk.releaseFile(key)
+        }
+    }
+
     fun cleanupLog(file: File, retire: Boolean) {
         val buffer = pathBuffer(file)
         NativeInk.cleanupLog(buffer, buffer.capacity(), retire).checked()

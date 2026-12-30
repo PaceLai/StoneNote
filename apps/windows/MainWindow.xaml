@@ -254,6 +254,8 @@
                             <StackPanel Spacing="5">
                                 <TextBlock x:Name="RotationReading" HorizontalAlignment="Center" Foreground="#155F54" Margin="8,4"/>
                                 <StackPanel x:Name="EditButtons" Orientation="Horizontal" Spacing="2">
+                                    <Button Content="复制" Click="CopyClick" ToolTipService.ToolTip="复制  Ctrl+C"/>
+                                    <Button Content="剪切" Click="CutClick" ToolTipService.ToolTip="剪切  Ctrl+X"/>
                                     <Button x:Name="EditColorButton" Content="颜色" Click="EditPanelClick"/>
                                     <Button x:Name="EditWidthButton" Content="粗细" Click="EditPanelClick"/>
                                     <Button x:Name="GroupButton" Content="组合" Click="EditActionClick" Tag="Group"/>

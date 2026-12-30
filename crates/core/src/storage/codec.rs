@@ -48,14 +48,16 @@ pub(super) fn ink_bytes(canvas: &Canvas) -> u64 {
             let start = a as usize;
             let end = b.ceil() as usize;
             let extra = match previous {
-                Some((ptr, last)) if ptr == raw.as_ptr() && start <= last => end - last,
+                Some((ptr, last, prev)) if ptr == raw.as_ptr() && a > prev && start <= last => {
+                    end - last
+                }
                 _ => {
                     total += 16;
                     end - start + 1
                 }
             };
             total += PIECE_BYTES as u64 + SAMPLE_BYTES as u64 * extra as u64;
-            previous = Some((raw.as_ptr(), end));
+            previous = Some((raw.as_ptr(), end, b));
         }
     }
     total
@@ -111,7 +113,11 @@ impl Writer {
             let mut n = 1;
             for next in &rest[1..] {
                 let [a, b] = next.span.interval();
-                if !Arc::ptr_eq(&first.raw, &next.raw) || a as usize > end {
+                // A pasted copy may revisit earlier samples of the same Arc.
+                if !Arc::ptr_eq(&first.raw, &next.raw)
+                    || a <= rest[n - 1].span.interval()[1]
+                    || a as usize > end
+                {
                     break;
                 }
                 end = b.ceil() as usize;

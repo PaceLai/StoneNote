@@ -41,6 +41,16 @@ internal static class Native
 
     private const string Library = "stonenote_ffi";
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sn_context(nint session, out double x, out double y);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern nint sn_clip_begin(nint session, int mode, double x, double y, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern int sn_clip_prepare(nint job, string path, nuint length, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sn_clip_commit(nint session, nint job, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void sn_clip_release(nint job);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern uint sn_document_format([Out] ushort[] name, [Out] ushort[] extension, [Out] ushort[] mime);
 
     internal sealed record DocumentFormat(string Name, string Suffix, string MimeType, uint Version);

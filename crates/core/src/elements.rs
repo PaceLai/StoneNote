@@ -1,10 +1,12 @@
 //! Page-local edits. Group membership never changes either drawing order.
+mod fragment;
 use crate::{
     Canvas, StrokeId, StrokeStyle, Transform,
     content::RangeEdit,
     document::PageContent,
     media::{self, ObjectId, Placement},
 };
+pub use fragment::Fragment;
 use std::{
     collections::{HashMap, HashSet},
     sync::{

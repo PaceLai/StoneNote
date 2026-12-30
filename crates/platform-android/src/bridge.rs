@@ -482,6 +482,43 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_navigate(
 
 // File calls also work between surfaces, e.g. while returning from a picker.
 #[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_clipBegin(
+    _: Ptr,
+    _: Ptr,
+    mode: i32,
+    x: f64,
+    y: f64,
+) -> i32 {
+    renderer(|r, s| {
+        crate::files::clip_begin(
+            s,
+            mode,
+            r.extent(),
+            x.is_finite().then_some([x / r.density, y / r.density]),
+        )
+    })
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_clipPrepare(
+    env: Ptr,
+    _: Ptr,
+    key: i32,
+    buffer: Ptr,
+    length: i32,
+) -> i32 {
+    with_file_path(env, buffer, length, |path| {
+        crate::files::clip_prepare(key, path)
+    })
+}
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_clipCommit(
+    _: Ptr,
+    _: Ptr,
+    key: i32,
+) -> i32 {
+    guard(|| SESSION.with_borrow_mut(|s| crate::files::clip_commit(s, key)))
+}
+#[unsafe(no_mangle)]
 extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_captureFile(
     _: Ptr,
     _: Ptr,
