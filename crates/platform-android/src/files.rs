@@ -12,15 +12,16 @@ use stonenote_core::{
         recovery::{self, Batch, Journal},
     },
 };
-use stonenote_session::Session;
+use stonenote_session::{Session, StagedDocument};
 
 enum Job {
     Save(Snapshot),
     Log(Batch),
     Saved(SavePoint),
     Logged(Journal),
-    Incoming(Box<Canvas>, bool),
-    Displaced(Box<Canvas>),
+    Incoming(Box<StagedDocument>, bool),
+    Displaced(Box<StagedDocument>),
+    Media(std::sync::Arc<stonenote_core::media::Import>),
 }
 
 #[derive(Default)]
@@ -90,7 +91,17 @@ pub fn finish(s: &mut Session, paged: bool, key: i32) -> Result<i32, String> {
     Ok(0)
 }
 
+pub fn media(key: i32) -> Result<std::sync::Arc<stonenote_core::media::Import>, String> {
+    match JOBS.lock().unwrap().jobs.get(&key) {
+        Some(Job::Media(file)) => Ok(file.clone()),
+        _ => Err("媒体任务已结束。".into()),
+    }
+}
+
 pub fn read(path: &Path, log: i32) -> Result<i32, String> {
+    if log == -2 {
+        return Ok(put(Job::Media(stonenote_media::read_import(path)?.into())));
+    }
     let (canvas, torn) = if log < 0 {
         (Canvas::load(path).map_err(|e| e.to_string())?, false)
     } else {
@@ -100,15 +111,17 @@ pub fn read(path: &Path, log: i32) -> Result<i32, String> {
         }
         (copy.canvas, copy.incomplete_tail)
     };
-    Ok(put(Job::Incoming(Box::new(canvas), torn)))
+    Ok(put(Job::Incoming(
+        Box::new(StagedDocument::new(canvas)),
+        torn,
+    )))
 }
 
 pub fn kind(key: i32) -> Result<i32, String> {
     let r = JOBS.lock().unwrap();
     match r.jobs.get(&key) {
-        Some(Job::Incoming(c, torn)) => {
-            Ok(i32::from(c.layout().is_paged()) | (i32::from(*torn) << 1))
-        }
+        Some(Job::Media(file)) => Ok(file.pdf_pages() as i32),
+        Some(Job::Incoming(c, torn)) => Ok(i32::from(c.is_paged()) | (i32::from(*torn) << 1)),
         _ => Err("文档尚未读取。".into()),
     }
 }
@@ -120,11 +133,18 @@ pub fn install(s: &mut Session, key: i32, replace: bool) -> Result<i32, String> 
     if !replace && s.document(paged).is_some_and(Canvas::is_modified) {
         return Ok(0);
     }
-    let Job::Incoming(mut canvas, _) = take(key)? else {
+    let Job::Incoming(mut document, torn) = take(key)? else {
         return Err("文档未就绪。".into());
     };
-    s.install(&mut canvas)?;
-    Ok(put(Job::Displaced(canvas)))
+    if let Err(error) = document.install(s) {
+        // Incoming.close() runs on the worker even if contact blocked installation.
+        JOBS.lock()
+            .unwrap()
+            .jobs
+            .insert(key, Job::Incoming(document, torn));
+        return Err(error.into());
+    }
+    Ok(put(Job::Displaced(document)))
 }
 
 pub fn modified(s: &Session) -> i32 {
@@ -161,6 +181,52 @@ mod tests {
                 pan: false,
             });
         }
+    }
+
+    #[test]
+    fn replaced_background_and_rejected_incoming_stay_alive_until_worker_release() {
+        use stonenote_core::media::{Kind, Resource};
+        let mut s = note();
+        let mut canvas = Canvas::default();
+        let original = Resource::new(Kind::Image, vec![9]).unwrap();
+        let weak = std::sync::Arc::downgrade(&original);
+        canvas
+            .insert_object(0, original.source(0).unwrap(), Default::default())
+            .unwrap();
+        drop(original);
+        s.install(&mut canvas).unwrap();
+        assert!(s.command(Command::SwitchCanvas, 1, [400., 400.]));
+        let key = put(Job::Incoming(Box::new(StagedDocument::new(canvas)), false));
+        let displaced = install(&mut s, key, true).unwrap();
+        assert!(weak.upgrade().is_some());
+        release(displaced);
+        assert!(weak.upgrade().is_none());
+
+        let mut busy = Canvas::default();
+        busy.contact(1, 1, [10., 10.], None, false);
+        let key = put(Job::Incoming(Box::new(StagedDocument::new(busy)), false));
+        assert!(install(&mut s, key, true).is_err());
+        assert_eq!(kind(key), Ok(0));
+        release(key);
+        assert!(kind(key).is_err());
+    }
+
+    #[test]
+    fn detached_media_handle_keeps_metadata_only_until_released() {
+        let file = stonenote_core::media::Import {
+            original: stonenote_core::media::Resource::new(
+                stonenote_core::media::Kind::Pdf { pages: 2 },
+                vec![1, 2, 3],
+            )
+            .unwrap(),
+            extents: [[80., 160.], [160., 80.]].into(),
+        };
+        let key = put(Job::Media(file.into()));
+        assert_eq!(kind(key), Ok(2));
+        let staged = media(key).unwrap();
+        release(key);
+        assert!(media(key).is_err());
+        assert_eq!(staged.original.bytes(), [1, 2, 3]);
     }
 
     #[test]

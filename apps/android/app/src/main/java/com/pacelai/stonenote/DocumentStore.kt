@@ -27,6 +27,7 @@ internal class DocumentStore(
     // Editor instances in this process share the same serial I/O worker.
     private companion object {
         val active = mutableSetOf<File>()
+        val sidecar = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-(?:pages|canvas)\\.snr\\.assets")
     }
 
     fun release() {
@@ -34,7 +35,15 @@ internal class DocumentStore(
     }
 
     fun previous(): List<RecoveryEntry> = directory.listFiles().orEmpty().mapNotNull { file ->
-        if (file in active) return@mapNotNull null
+        if (sidecar.matches(file.name)) {
+            val log = File(directory, file.name.removeSuffix(".assets"))
+            if (log !in active) {
+                try { native.cleanupLog(log, retire = false) }
+                catch (e: IOException) { android.util.Log.w("StoneNote", "Recovery cleanup failed", e) }
+            }
+            return@mapNotNull null
+        }
+        if (file in active || !file.isFile) return@mapNotNull null
         val paged = when {
             file.name.endsWith("-pages.snr") -> true
             file.name.endsWith("-canvas.snr") -> false
@@ -58,14 +67,15 @@ internal class DocumentStore(
 
     private fun retire(paged: Boolean) {
         val file = journals[paged] ?: return
+        // A partial cleanup may have already unlinked the log.
+        native.resetJournal(paged)
         removeFile(file)
         active.remove(file)
         journals.remove(paged)
-        native.resetJournal(paged)
     }
 
     private fun removeFile(file: File) {
-        if (file.exists() && !file.delete()) throw IOException("无法删除恢复记录。")
+        native.cleanupLog(file, retire = true)
     }
 
     private fun verifyEntry(entry: RecoveryEntry) {
@@ -87,7 +97,12 @@ internal class DocumentStore(
     private fun input(uri: Uri): InputStream =
         resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件。")
 
-    private fun copyIn(uri: Uri, target: File) {
+    fun readMedia(uri: Uri) = temporary { file ->
+        copyIn(uri, file, media = true)
+        native.readMedia(file)
+    }
+
+    private fun copyIn(uri: Uri, target: File, media: Boolean = false) {
         input(uri).use { source ->
             target.outputStream().use { dest ->
                 val buffer = ByteArray(64 * 1024)
@@ -96,6 +111,7 @@ internal class DocumentStore(
                     val n = source.read(buffer)
                     if (n < 0) break
                     total += n
+                    if (media && total > (128L shl 20)) throw IOException("原件超过 128 MiB，无法插入。")
                     if (total > (1L shl 30)) throw IOException("文档超过 1 GiB。")
                     dest.write(buffer, 0, n)
                 }

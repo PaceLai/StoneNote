@@ -13,6 +13,16 @@ pub(super) struct RangeEdit {
 }
 
 impl RangeEdit {
+    pub fn remove(start: usize) -> Self {
+        Self {
+            start,
+            count: 1,
+            restore: vec![],
+        }
+    }
+    pub fn removed(&self) -> impl Iterator<Item = StrokeId> + '_ {
+        self.restore.iter().map(Stroke::id)
+    }
     pub(super) fn replay(edits: Vec<Self>, content: &mut InkContent) -> Vec<Self> {
         edits
             .into_iter()
@@ -159,10 +169,12 @@ impl InkContent {
         pressure: Pressure,
         geometry: Geometry,
         pending: &mut Vec<RangeEdit>,
+        mut cut: impl FnMut(StrokeId, &[Stroke]),
     ) {
         let mut changes = Vec::new();
         for (start, stroke) in self.strokes.iter_mut().enumerate() {
             if let Some(restore) = stroke.cut(sweep, pressure, geometry) {
+                cut(stroke.id(), &restore);
                 changes.push(RangeEdit {
                     start,
                     count: 1,

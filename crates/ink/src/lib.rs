@@ -15,4 +15,4 @@ pub use pipeline::Pipeline;
 pub use pressure::Pressure;
 pub use sample::{Point, RawSample};
 pub use sweep::Sweep;
-pub use trajectory::Trajectory;
+pub use trajectory::{Trajectory, Transform};

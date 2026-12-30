@@ -11,15 +11,20 @@ internal object NativeInk {
     external fun formatMimeType(): String
     external fun formatVersion(): Long
 
+    // On success the caller owns a nonnegative eventfd for this surface.
     external fun open(surface: Surface, w: Int, h: Int, density: Double): Int
     external fun info(): String
     external fun reset(): Int
     external fun edit(op: Int, argb: Int, width: Double, time: Long): Int
+    external fun editInfo(buffer: ByteBuffer): Int
     external fun history(): Int
     external fun captureFile(paged: Boolean, log: Boolean): Int
     external fun finishFile(paged: Boolean, key: Int): Int
     external fun installFile(key: Int, replace: Boolean): Int
     external fun transferFile(writing: Boolean, arg: Int, path: ByteBuffer, length: Int): Int
+    external fun cleanupLog(path: ByteBuffer, length: Int, retire: Boolean): Int
+    external fun insertMedia(key: Int, layout: Long, page: Int, mode: Int,
+                             range: ByteBuffer, length: Int, time: Long): Int
     external fun fileKind(key: Int): Int
     external fun releaseFile(key: Int): Int
     external fun pageInfo(buffer: ByteBuffer): Int
@@ -28,6 +33,11 @@ internal object NativeInk {
     external fun navigate(time: Long, x: Float, y: Float, nextX: Float, nextY: Float, scale: Double): Int
     external fun push(points: ByteBuffer, count: Int, device: Int, pointer: Int): Int
     external fun cancel(device: Int, all: Boolean): Int
+    // -1 error, 0 retry, otherwise presented. Bits 1..3 indicate another
+    // upload frame, worker pending and incomplete media. Bits 4+ are bytes.
+    const val MORE_UPLOADS = 2
+    const val WAITING = 4
+    const val INCOMPLETE = 8
     external fun draw(): Int
     external fun close()
 }

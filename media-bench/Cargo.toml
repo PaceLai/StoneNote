@@ -1,0 +1,27 @@
+[package]
+name = "stonenote-media-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+hayro = "=0.10.0"
+fontique = "=0.14.0"
+png = "=0.18.1"
+stonenote-core = { path = "../crates/core" }
+stonenote-render = { path = "../crates/render" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl"] }
+pollster = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_ProcessStatus"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["dx12"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal"] }

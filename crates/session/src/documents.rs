@@ -23,6 +23,29 @@ impl Document {
     }
 }
 
+/// File workers keep this handle until install has returned. After the swap
+/// the same handle owns both the displaced canvas and its recovery index.
+pub struct StagedDocument {
+    canvas: Canvas,
+    retired: Journal,
+}
+
+impl StagedDocument {
+    pub fn new(canvas: Canvas) -> Self {
+        Self {
+            canvas,
+            retired: Journal::default(),
+        }
+    }
+    pub fn is_paged(&self) -> bool {
+        self.canvas.layout().is_paged()
+    }
+    pub fn install(&mut self, session: &mut Session) -> Result<(), &'static str> {
+        self.retired = session.install(&mut self.canvas)?;
+        Ok(())
+    }
+}
+
 impl Session {
     fn slot(&mut self, paged: bool) -> Option<&mut Document> {
         if self.canvas().layout().is_paged() == paged {
@@ -41,6 +64,7 @@ impl Session {
     }
 
     fn activate(&mut self, mut next: Document) -> Document {
+        self.deselect();
         next.canvas.set_pen_style(self.canvas().pen_style());
         next.canvas.set_tool(self.canvas().tool());
         self.anchor = None;
@@ -64,23 +88,32 @@ impl Session {
 
     /// Install a decoded document or a recovered copy, replacing only its
     /// own kind. On failure the caller retains the untouched incoming canvas.
-    /// The host serializes installation with saves and recovery writes.
-    pub fn install(&mut self, incoming: &mut Canvas) -> Result<(), &'static str> {
-        if self.canvas().has_contact() || incoming.has_contact() {
+    /// On success take the displaced canvas in `incoming` and the returned
+    /// journal back to the worker. Hosts serialize this with saves and writes.
+    pub fn install(&mut self, incoming: &mut Canvas) -> Result<Journal, &'static str> {
+        if self.canvas().has_contact() || self.transforming() || incoming.has_contact() {
             return Err("请先抬笔或结束拖动，再打开文档。");
         }
         incoming.set_input_clock(self.clock);
         let old = self.activate(Document::new(std::mem::take(incoming)));
-        if old.canvas.layout().is_paged() == self.canvas().layout().is_paged() {
-            *incoming = old.canvas;
+        let displaced = if old.canvas.layout().is_paged() == self.canvas().layout().is_paged() {
+            Some(old)
         } else {
-            self.other = Some(old);
-        }
+            self.other.replace(old)
+        };
         self.cursor = None;
-        Ok(())
+        if let Some(document) = displaced {
+            *incoming = document.canvas;
+            Ok(document.journal)
+        } else {
+            Ok(Journal::default())
+        }
     }
 
     pub fn snapshot(&mut self, paged: bool) -> std::io::Result<Snapshot> {
+        if self.canvas().layout().is_paged() == paged && self.transforming() {
+            return Err(std::io::Error::other("请先结束选区变换，再保存文档。"));
+        }
         self.slot(paged)
             .ok_or_else(|| std::io::Error::other("文档已关闭。"))?
             .canvas

@@ -1,0 +1,10 @@
+[package]
+name = "stonenote-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+stonenote-core.workspace = true
+hayro = "=0.10.0"
+fontique = "=0.14.0"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }

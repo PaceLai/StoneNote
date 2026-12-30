@@ -1,10 +1,12 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using static StoneNote.Native;
+using static StoneNote.RecoveryFiles;
 
 namespace StoneNote;
 
@@ -17,18 +19,17 @@ public sealed partial class MainWindow
     private readonly bool[] hasLog = new bool[2];
     private FileStream? lease;
     private Task recoveryWrite = Task.CompletedTask;
-    private string LogPath(int slot) => Path.Combine(recoveryRoot, $"{instanceId}-{slot}.snr");
-
-    // A separate, exclusive lease survives atomic replacement of either log.
-    // The OS releases it even when the process dies.
-    private FileStream LockInstance(string id) => new(Path.Combine(recoveryRoot, id + ".lock"),
-        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+    // Adopt both the log and its sidecar directory in place. Two slots
+    // from one crashed instance share its exclusive lease.
+    private readonly string?[] adopted = new string?[2];
+    private readonly Dictionary<string, FileStream> recoveryLeases = new();
+    private string LogPath(int slot) => adopted[slot] ?? Path.Combine(recoveryRoot, $"{instanceId}-{slot}.snr");
 
     private void EnsureLease()
     {
         if (lease != null) return;
         Directory.CreateDirectory(recoveryRoot);
-        lease = LockInstance(instanceId);
+        lease = LockInstance(recoveryRoot, instanceId);
     }
 
     private void StartRecovery()
@@ -54,14 +55,22 @@ public sealed partial class MainWindow
         RecoveryWarningText.Text = error ?? "";
     }
 
-    private string? RetireLog(int slot)
+    private async Task<string?> RetireLog(int slot)
     {
         if (!hasLog[slot]) return null;
         try
         {
-            File.Delete(LogPath(slot));
-            hasLog[slot] = false;
+            // Reset even if just the attachment cleanup fails after unlink.
             sn_log_finish(session, slot, 0);
+            await DeleteLog(LogPath(slot));
+            if (adopted[slot] is string path)
+            {
+                adopted[slot] = null;
+                string owner = Path.GetFileName(path)[..32];
+                if (!adopted.Any(p => p != null && Path.GetFileName(p).StartsWith(owner, StringComparison.Ordinal))
+                    && recoveryLeases.Remove(owner, out var held)) held.Dispose();
+            }
+            hasLog[slot] = false;
         }
         catch (Exception e)
         {
@@ -81,7 +90,7 @@ public sealed partial class MainWindow
             {
                 if (!Modified(slot))
                 {
-                    failure = RetireLog(slot) ?? failure;
+                    failure = await RetireLog(slot) ?? failure;
                     continue;
                 }
                 EnsureLease();
@@ -111,26 +120,26 @@ public sealed partial class MainWindow
     private async Task OfferRecovery()
     {
         EnsureLease();
-        var candidates = new DirectoryInfo(recoveryRoot).GetFiles("*.snr")
-            .OrderByDescending(f => f.LastWriteTimeUtc);
+        var candidates = await Task.Run(() => Scan(recoveryRoot, instanceId));
         bool[] handled = new bool[2];
         foreach (var file in candidates)
         {
             if (closed) return;
-            var name = Path.GetFileNameWithoutExtension(file.Name);
-            if (name.Length != 34 || name[32] != '-' || name[33] is not ('0' or '1')
-                || !Guid.TryParseExact(name[..32], "N", out _) || name[..32] == instanceId) continue;
+            var name = file.Name;
             int slot = name[33] - '0';
             if (handled[slot] || Modified(slot)) continue;
-            FileStream ownerLock;
-            try { ownerLock = LockInstance(name[..32]); }
-            catch (IOException e) when ((e.HResult & 0xffff) == 32) { continue; }
-            using (ownerLock)
+            string owner = name[..32];
+            if (!recoveryLeases.TryGetValue(owner, out var ownerLock))
+            {
+                try { ownerLock = LockInstance(recoveryRoot, owner); }
+                catch (IOException e) when ((e.HResult & 0xffff) == 32) { continue; }
+            }
+            try
             {
                 file.Refresh();
                 if (!file.Exists) continue;
                 var choice = await AskRecovery(slot, file.LastWriteTime);
-                if (choice == ContentDialogResult.Secondary) { file.Delete(); continue; }
+                if (choice == ContentDialogResult.Secondary) { await DeleteLog(file.FullName); continue; }
                 handled[slot] = true;
                 if (choice != ContentDialogResult.Primary) continue;
                 try { await RecoverSlot(slot, file.FullName); }
@@ -138,6 +147,11 @@ public sealed partial class MainWindow
                 {
                     if (!closed) await ShowFileDialog("无法恢复文档", $"恢复记录已保留。\n{e.Message}\n{file.FullName}");
                 }
+            }
+            finally
+            {
+                if (!closed && adopted[slot] == file.FullName) recoveryLeases[owner] = ownerLock;
+                else if (!recoveryLeases.ContainsKey(owner)) ownerLock.Dispose();
             }
         }
     }
@@ -153,19 +167,14 @@ public sealed partial class MainWindow
             if (closed) return;
             Tick();
             if (Modified(slot)) throw new IOException("当前文档已有新修改，未替换。");
-            // Move, never truncate, the only good copy. Keep it until the
-            // first atomic checkpoint, explicit save or confirmed discard.
-            File.Move(path, LogPath(slot));
             if (sn_install(session, incoming, error) < 0)
-            {
-                File.Move(LogPath(slot), path);
                 throw new IOException(ErrorText(error));
-            }
+            adopted[slot] = path;
             hasLog[slot] = true;
             ShowInstalled(slot, null);
             if (torn != 0)
                 await ShowFileDialog("文档已恢复", "末尾记录不完整，已恢复到最后一次完整写入。");
         }
-        finally { sn_release_file(incoming); }
+        finally { await Task.Run(() => sn_release_file(incoming)); }
     }
 }

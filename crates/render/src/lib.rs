@@ -1,5 +1,12 @@
 mod composite;
 mod cursor;
+mod selection;
+use stonenote_core::{
+    Point,
+    media::{ObjectId, Placement},
+};
+mod media;
+pub use media::MediaStatus;
 mod plan;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -8,7 +15,7 @@ use stonenote_ink::Pipeline;
 use wgpu::*;
 // Two local discs + their common tangent, independent of zoom and display mode.
 const SEGMENT_BYTES: u64 = 8 * 4;
-const CAMERA_ROW: u64 = 7 * 4;
+const CAMERA_ROW: u64 = 9 * 4;
 const CAMERA_BYTES: u64 = 6 * CAMERA_ROW;
 
 fn vertex_buffer(d: &Device, bytes: u64) -> Buffer {
@@ -100,10 +107,16 @@ struct Cache {
 
 pub struct Scene {
     cursor: cursor::Cursor,
+    selection: selection::Outline,
+    elements: Option<stonenote_core::ElementPreview>,
+    preview: Option<(ObjectId, Placement)>,
+    frame: Option<(usize, [Point; 4])>,
+    lines: Option<(usize, Vec<[Point; 2]>)>,
     device: Device,
     queue: Queue,
     composite: composite::Composite,
     layers: Option<composite::Layers>,
+    media: Option<media::Layer>,
     cache: Cache,
     plan: plan::Plan,
     meshes: HashMap<StrokeId, Mesh>,
@@ -116,6 +129,11 @@ pub struct Scene {
 impl Scene {
     pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Self {
         Self {
+            selection: selection::Outline::new(&device, format),
+            elements: None,
+            preview: None,
+            frame: None,
+            lines: None,
             cursor: cursor::Cursor::new(&device, format),
             composite: composite::Composite::new(&device, format),
             cameras: vertex_buffer(&device, 4096),
@@ -123,6 +141,7 @@ impl Scene {
             device,
             queue,
             layers: None,
+            media: None,
             cache: Cache::default(),
             plan: plan::Plan::default(),
             meshes: HashMap::new(),
@@ -131,16 +150,50 @@ impl Scene {
             antialias: true,
         }
     }
+    pub fn set_interaction(
+        &mut self,
+        preview: Option<(ObjectId, Placement)>,
+        frame: Option<(usize, [Point; 4])>,
+    ) {
+        self.set_element_preview(None);
+        self.preview = preview;
+        self.frame = frame;
+        self.lines = None;
+    }
+    pub fn set_element_preview(&mut self, elements: Option<stonenote_core::ElementPreview>) {
+        // A mixed preview changes the cached ink composition but keeps meshes valid.
+        if elements.is_some() || self.elements.is_some() {
+            self.cache.key = None;
+        }
+        self.elements = elements;
+    }
+    pub fn set_selection_lines(&mut self, lines: Option<(usize, Vec<[Point; 2]>)>) {
+        self.lines = lines;
+    }
+
     pub fn clear(&mut self) {
+        self.set_interaction(None, None);
         self.meshes.clear();
+        if !self.media.as_mut().is_some_and(media::Layer::reset) {
+            self.media = None;
+        }
         self.cache = Cache::default();
     }
 
-    fn prepare(&mut self, c: &Canvas, key: plan::Key, encoder: &mut CommandEncoder) -> bool {
+    fn prepare(
+        &mut self,
+        c: &Canvas,
+        key: plan::Key,
+        encoder: &mut CommandEncoder,
+    ) -> (bool, Vec<plan::Rect>) {
         if self.layers.as_ref().is_none_or(|l| l.size != key.size) {
             self.layers = Some(self.composite.layers(&self.device, key.size));
         }
-        let rebuild = self.cache.key != Some(key);
+        let edited = self.cache.key.and_then(|old| old.object_change(key, c));
+        let rebuild = self.cache.key != Some(key) && edited.is_none();
+        if edited.is_some() {
+            self.cache.key = Some(key);
+        }
         let prune = if c.layout().is_paged() {
             // Bound paged mesh storage to sheets intersecting the viewport.
             rebuild
@@ -152,8 +205,41 @@ impl Scene {
                 key: Some(key),
                 ..Default::default()
             };
+            self.plan.rebuild_sheets(c, key);
         }
-        self.plan.prepare(c, key, rebuild, self.cache.mask);
+        let damage = self.media.as_mut().map_or_else(Vec::new, |m| {
+            if edited.is_some() && !m.track_ink() {
+                self.plan.index_completed(c, key.dpi);
+            }
+            m.prepare(
+                &self.device,
+                &self.queue,
+                c,
+                &self.plan.sheets,
+                &media::MediaView {
+                    size: key.size,
+                    dpi: key.dpi,
+                    preview: self.preview,
+                    elements: self.elements.clone(),
+                    edited,
+                },
+                rebuild,
+            )
+        });
+        self.plan.prepare(
+            c,
+            key,
+            &damage,
+            self.media.as_ref().is_some_and(media::Layer::track_ink),
+            self.cache.mask,
+            self.elements.as_ref(),
+        );
+        if self.plan.repairs > 0 && self.cache.mask.is_some() {
+            let layers = self.layers.as_mut().unwrap();
+            layers
+                .scratch
+                .get_or_insert_with(|| self.composite.mask(&self.device, key.size));
+        }
         if prune && !self.meshes.is_empty() {
             for sheet in &self.plan.sheets {
                 for s in c.strokes_on(sheet.page) {
@@ -188,7 +274,7 @@ impl Scene {
             &mut self.quads,
             bytemuck::cast_slice(&self.plan.quads),
         );
-        self.visible = self.cache.visible + self.plan.draws.len();
+        self.visible = self.cache.visible + self.plan.draws.len() - self.plan.repairs;
         self.cache.visible = self.visible - usize::from(self.plan.live);
         self.cache.mask = if self.plan.live {
             let draw = self.plan.draws.last().unwrap();
@@ -197,10 +283,10 @@ impl Scene {
         } else {
             None
         };
-        rebuild
+        (rebuild, damage)
     }
 
-    fn cover(&self, encoder: &mut CommandEncoder, layers: &composite::Layers, page: Range<usize>) {
+    fn cover(&self, encoder: &mut CommandEncoder, mask: &composite::Mask, page: Range<usize>) {
         let first = &self.plan.draws[page.start];
         let load = if first.first_segment > 0 {
             // A retained page is always a single stroke.
@@ -211,7 +297,7 @@ impl Scene {
         } else {
             LoadOp::Clear(Color::TRANSPARENT)
         };
-        let mut pass = composite::pass(encoder, &layers.mask, load);
+        let mut pass = composite::pass(encoder, &mask.view, load);
         pass.set_pipeline(&self.composite.coverage);
         for i in page {
             let draw = &self.plan.draws[i];
@@ -225,7 +311,7 @@ impl Scene {
         }
     }
 
-    fn compose(&self, pass: &mut RenderPass<'_>, layers: &composite::Layers, page: Range<usize>) {
+    fn compose(&self, pass: &mut RenderPass<'_>, mask: &composite::Mask, page: Range<usize>) {
         pass.set_vertex_buffer(0, self.quads.slice(..));
         let mut i = page.start;
         while i < page.end {
@@ -236,7 +322,7 @@ impl Scene {
                 i += 1;
             }
             self.composite
-                .paint(pass, layers, mode, start as u32..i as u32);
+                .paint(pass, mask, mode, start as u32..i as u32);
         }
     }
 
@@ -244,39 +330,61 @@ impl Scene {
         let size = [target.width, target.height];
         let key = plan::Key::new(c, size, target.dpi, self.antialias);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let rebuild = self.prepare(c, key, &mut encoder);
+        let (rebuild, damage) = self.prepare(c, key, &mut encoder);
         let layers = self.layers.as_ref().unwrap();
         let n = self.plan.batches.len() - usize::from(self.plan.live);
         let (history, live) = self.plan.batches.split_at(n);
         let paper = c.layout().is_paged();
-        if rebuild && paper {
+        let has_media = self.media.as_ref().is_some_and(media::Layer::has_draws);
+        if !damage.is_empty() || (rebuild && (paper || has_media || history.is_empty())) {
             let desk = Color {
                 r: 0.89,
                 g: 0.91,
                 b: 0.92,
                 a: 1.,
             };
-            let mut pass = composite::pass(&mut encoder, &layers.history, LoadOp::Clear(desk));
-            self.composite.paper(&mut pass, &self.plan.sheets);
-        } else if rebuild && history.is_empty() {
-            drop(composite::pass(
-                &mut encoder,
-                &layers.history,
-                LoadOp::Clear(Color::WHITE),
-            ));
+            let background = if paper { desk } else { Color::WHITE };
+            let load = if rebuild {
+                LoadOp::Clear(background)
+            } else {
+                LoadOp::Load
+            };
+            let mut pass = composite::pass(&mut encoder, &layers.history, load);
+            if !damage.is_empty() {
+                self.composite.paper(
+                    &mut pass,
+                    self.plan
+                        .sheets
+                        .iter()
+                        .flat_map(|s| damage.iter().filter_map(|&r| plan::intersect(r, s.clip))),
+                );
+            } else if paper {
+                self.composite
+                    .paper(&mut pass, self.plan.sheets.iter().map(|s| s.clip));
+            }
+            if let Some(media) = &self.media {
+                media.paint(&mut pass, &damage);
+            }
         }
         for (i, page) in history.iter().enumerate() {
-            self.cover(&mut encoder, layers, page.clone());
-            let load = if rebuild && !paper && i == 0 {
+            // Repairs must not overwrite retained live coverage, including a
+            // stroke that ends in the exact frame a tile arrives.
+            let mask = if i < self.plan.repair_batches {
+                layers.scratch.as_ref().unwrap_or(&layers.mask)
+            } else {
+                &layers.mask
+            };
+            self.cover(&mut encoder, mask, page.clone());
+            let load = if rebuild && !paper && !has_media && i == 0 {
                 LoadOp::Clear(Color::WHITE)
             } else {
                 LoadOp::Load
             };
             let mut pass = composite::pass(&mut encoder, &layers.history, load);
-            self.compose(&mut pass, layers, page.clone());
+            self.compose(&mut pass, mask, page.clone());
         }
         if let Some(page) = live.first() {
-            self.cover(&mut encoder, layers, page.clone());
+            self.cover(&mut encoder, &layers.mask, page.clone());
         }
         {
             // No COPY_DST requirement on the swap chain. Neither the live
@@ -284,7 +392,26 @@ impl Scene {
             let mut pass = composite::pass(&mut encoder, target.view, LoadOp::Clear(Color::WHITE));
             self.composite.restore(&mut pass, layers);
             if let Some(page) = live.first() {
-                self.compose(&mut pass, layers, page.clone());
+                self.compose(&mut pass, &layers.mask, page.clone());
+            }
+            if let Some(page) = self
+                .lines
+                .as_ref()
+                .map(|l| l.0)
+                .or_else(|| self.frame.map(|f| f.0))
+                && let Some(sheet) = self.plan.sheets.iter().find(|s| s.page == page)
+            {
+                let [x, y, r, b] = sheet.clip;
+                pass.set_scissor_rect(x, y, r - x, b - y);
+                self.selection.draw(
+                    &mut pass,
+                    (&self.device, &self.queue),
+                    self.lines.as_ref().map(|l| l.1.as_slice()),
+                    self.frame.map(|f| f.1),
+                    size,
+                    target.dpi,
+                );
+                pass.set_scissor_rect(0, 0, size[0], size[1]);
             }
             self.cursor.draw(
                 &mut pass,

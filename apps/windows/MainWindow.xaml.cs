@@ -49,7 +49,7 @@ public sealed partial class MainWindow : Window
         Root.SizeChanged += (_, _) =>
         {
             PageModeButton.Visibility = Root.ActualWidth >= 540 ? Visibility.Visible : Visibility.Collapsed;
-            double width = Root.ActualWidth - 37 - (PageModeButton.Visibility == Visibility.Visible ? 37 : 0);
+            double width = Root.ActualWidth - 74 - (PageModeButton.Visibility == Visibility.Visible ? 37 : 0);
             Hint.Visibility = width >= 1450 ? Visibility.Visible : Visibility.Collapsed;
             GeometryGroup.Visibility = width >= 1260 ? Visibility.Visible : Visibility.Collapsed;
             QuickColors.Visibility = width >= 1115 ? Visibility.Visible : Visibility.Collapsed;
@@ -81,6 +81,7 @@ public sealed partial class MainWindow : Window
             closed = true;
             recoveryTimer?.Stop();
             lease?.Dispose();
+            foreach (var held in recoveryLeases.Values) held.Dispose();
             active = null;
             statsTimer.Stop();
             retry.Stop();
@@ -118,7 +119,7 @@ public sealed partial class MainWindow : Window
             if (dialogOpen) return;
             // Preserve text editing in the picker and page fields. Function
             // keys remain available even while the page number has focus.
-            if (key != VirtualKey.S && key != VirtualKey.O && (key == VirtualKey.B || key == VirtualKey.E || ctrl) &&
+            if (key != VirtualKey.S && key != VirtualKey.O && (key is VirtualKey.B or VirtualKey.E or VirtualKey.V or VirtualKey.Delete || ctrl) &&
                 (ColorEditor.Visibility == Visibility.Visible || paged) &&
                 FocusManager.GetFocusedElement(Root.XamlRoot) is Microsoft.UI.Xaml.Controls.TextBox) return;
             args.Handled = true;
@@ -129,7 +130,7 @@ public sealed partial class MainWindow : Window
 
     private static void OnInput()
     {
-        // Called from the native message pump. Never access XAML or wait here.
+        // Called by native input and media workers. Never access XAML or wait here.
         var w = active;
         if (w == null || Interlocked.Exchange(ref w.queued, 1) != 0) return;
         try
@@ -212,6 +213,8 @@ public sealed partial class MainWindow : Window
             int result = sn_tick(session, command, in layout, x, y, steps, out double zoom, text);
             if (result < 0) { Fail(Message()); return; }
             var flags = (FrameFlags)result;
+            UpdateObjectTools(flags);
+            UpdateEditBar();
             if ((flags & FrameFlags.Retry) != 0 && !retry.IsEnabled) retry.Start();
             bool isPaged = (flags & FrameFlags.Paged) != 0;
             if (isPaged != paged)
@@ -223,7 +226,7 @@ public sealed partial class MainWindow : Window
                 PageModeButton.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(paged
                     ? Windows.UI.Color.FromArgb(255, 222, 238, 234) : Microsoft.UI.Colors.Transparent);
                 Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(PageModeButton, paged ? "返回无限画布  F7" : "切换到分页试写  F7");
-                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(ClearButton, paged ? "清空视口中心所在页，可撤销" : "清空画布，可撤销");
+                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(ClearButton, paged ? "清空本页笔迹和自由对象，保留背景，可撤销" : "清空笔迹和自由对象，可撤销");
                 Disarm();
             }
             UpdateFileTitle((flags & FrameFlags.Modified) != 0);

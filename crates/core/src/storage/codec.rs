@@ -1,4 +1,4 @@
-//! StoneNote v1. All numbers little-endian. CRC covers header and chunks.
+//! Internal V3 ink block. All numbers little-endian. CRC covers chunks.
 //! META contains appearance, view and ordered paper sizes (zero = infinite).
 //! One PAGE per surface, including empty ones. No Rust layouts on disk.
 use super::*;
@@ -7,8 +7,8 @@ use std::io::{Error, ErrorKind::InvalidData, Result};
 use stonenote_ink::{Brush, Geometry};
 
 const SAMPLE_BYTES: usize = 33;
-const PIECE_BYTES: usize = 38;
-pub(super) const LIMIT: usize = 1 << 30;
+const PIECE_BYTES: usize = 38 + 32;
+pub(crate) const LIMIT: usize = 1 << 30;
 
 fn invalid() -> Error {
     Error::new(InvalidData, "文档数据损坏或不完整。")
@@ -33,6 +33,32 @@ fn valid_view(view: View, gamma: f64) -> bool {
 }
 fn valid_width(min: f64, max: f64) -> bool {
     min > 0. && min <= max && max <= 1e6
+}
+
+/// Exact ink cost without copying or inspecting any samples. The same
+/// overlapping support intervals as Writer::page share a sample group.
+pub(super) fn ink_bytes(canvas: &Canvas) -> u64 {
+    let mut total = 50 + 16 * canvas.layout().page_count() as u64;
+    for page in &canvas.document.contents {
+        total += 8;
+        let mut previous = None;
+        for stroke in page.ink.strokes() {
+            let (raw, span) = stroke.path();
+            let [a, b] = span.interval();
+            let start = a as usize;
+            let end = b.ceil() as usize;
+            let extra = match previous {
+                Some((ptr, last)) if ptr == raw.as_ptr() && start <= last => end - last,
+                _ => {
+                    total += 16;
+                    end - start + 1
+                }
+            };
+            total += PIECE_BYTES as u64 + SAMPLE_BYTES as u64 * extra as u64;
+            previous = Some((raw.as_ptr(), end));
+        }
+    }
+    total
 }
 
 #[derive(Default)]
@@ -106,6 +132,8 @@ impl Writer {
             for piece in &rest[..n] {
                 self.point(piece.span.interval().map(|x| x - start as f64));
                 self.style(piece.style)?;
+                self.point(piece.transform.axis());
+                self.point(piece.transform.offset());
             }
             rest = &rest[n..];
         }
@@ -114,8 +142,6 @@ impl Writer {
 }
 pub(super) fn encode(doc: &Snapshot) -> Result<Vec<u8>> {
     let mut w = Writer::default();
-    w.0.extend(DOCUMENT_FORMAT.magic);
-    w.u32(DOCUMENT_FORMAT.version);
     w.chunk(b"META", |w| {
         let a = doc.point.appearance;
         check(valid_view(doc.view, a.gamma))?;
@@ -226,7 +252,10 @@ impl<'a> Reader<'a> {
                 let [a, b] = self.point()?;
                 check(a > previous)?;
                 let span = Span::checked(len, a, b).ok_or_else(invalid)?;
-                strokes.push(Stroke::restore(self.style()?, hz, Arc::clone(&raw), span));
+                let mut s = Stroke::restore(self.style()?, hz, Arc::clone(&raw), span);
+                s.transform =
+                    crate::Transform::new(self.point()?, self.point()?).ok_or_else(invalid)?;
+                strokes.push(s);
                 previous = b;
             }
         }
@@ -236,26 +265,9 @@ impl<'a> Reader<'a> {
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Canvas> {
     size(bytes.len())?;
-    // Magic, version and trailing CRC32.
-    check(bytes.len() >= DOCUMENT_FORMAT.magic.len() + 4 + 4)?;
+    check(bytes.len() >= 4)?;
     let (body, crc) = bytes.split_at(bytes.len() - 4);
     let mut r = Reader(body);
-    if r.take(DOCUMENT_FORMAT.magic.len())? != DOCUMENT_FORMAT.magic {
-        return Err(Error::new(
-            InvalidData,
-            format!("无法识别 {} 文档。", DOCUMENT_FORMAT.name),
-        ));
-    }
-    let version = r.count()?;
-    if version != DOCUMENT_FORMAT.version as usize {
-        return Err(Error::new(
-            InvalidData,
-            format!(
-                "不支持此文件版本（{version}），当前支持版本 {}。",
-                DOCUMENT_FORMAT.version
-            ),
-        ));
-    }
     check(crc32fast::hash(body).to_le_bytes() == crc)?;
     let mut meta = r.chunk(b"META")?;
     let nonlinear = meta.flag()?;
@@ -282,7 +294,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Canvas> {
         Canvas::paged(&sizes).ok_or_else(invalid)?
     };
     for page in c.document.contents_mut() {
-        r.chunk(b"PAGE")?.page(&mut page.strokes)?;
+        r.chunk(b"PAGE")?.page(&mut page.ink.strokes)?;
     }
     check(r.0.is_empty())?;
     c.view = view;

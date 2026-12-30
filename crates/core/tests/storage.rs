@@ -2,17 +2,17 @@ use stonenote_core::{BlendMode, Canvas, PageSize, StrokeStyle, Tool};
 use stonenote_ink::{Brush, Geometry, Pressure, Segment};
 
 #[test]
-fn document_format_matches_published_v1_header_and_picker_metadata() {
+fn document_format_matches_published_v3_header_and_picker_metadata() {
     use stonenote_core::storage::DOCUMENT_FORMAT as format;
     assert_eq!(format.name, "StoneNote");
     assert_eq!(format.extension, "stonenote");
     assert_eq!(format.mime_type, "application/vnd.stonenote");
-    // Pin the public V1 contract independently of the encoder and decoder.
+    // Pin the public V3 contract independently of the encoder and decoder.
     for mut c in [Canvas::default(), Canvas::paged(&[PageSize::A4]).unwrap()] {
         let bytes = c.snapshot().unwrap().encode().unwrap();
-        assert_eq!(&bytes[..12], b"SNINK\x1a\r\n\x01\0\0\0");
+        assert_eq!(&bytes[..12], b"SNINK\x1a\r\n\x03\0\0\0");
         assert_eq!(&bytes[..8], format.magic);
-        assert_eq!(bytes[8..12], format.version.to_le_bytes());
+        assert_eq!(format.version, 3);
     }
 }
 
@@ -153,7 +153,11 @@ fn damaged_version_length_and_semantics_are_rejected() {
         assert!(Canvas::decode(&bytes[..len]).is_err());
     }
     let mut bad = bytes.clone();
-    bad[8] = 2;
+    for version in [1, 2] {
+        bad[8] = version;
+        assert!(Canvas::decode(&bad).is_err());
+    }
+    bad[8] = 4;
     assert!(
         Canvas::decode(&bad)
             .err()
@@ -170,11 +174,14 @@ fn damaged_version_length_and_semantics_are_rejected() {
         (page + 8, u64::MAX),
         (page + 16, f64::NAN.to_bits()),
         (page + 49, 1f64.to_bits()),
+        (page + 87, 0u64),
+        (page + 103, f64::NAN.to_bits()),
     ] {
         let mut bad = bytes.clone();
         bad[at..at + 8].copy_from_slice(&value.to_le_bytes());
         let end = bad.len() - 4;
-        let crc = crc32fast::hash(&bad[..end]);
+        let ink = 24 + u32::from_le_bytes(bad[12..16].try_into().unwrap()) as usize;
+        let crc = crc32fast::hash(&bad[ink..end]);
         bad[end..].copy_from_slice(&crc.to_le_bytes());
         assert!(Canvas::decode(&bad).is_err());
     }

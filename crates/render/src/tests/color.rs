@@ -2,6 +2,9 @@ use super::*;
 use stonenote_core::{BlendMode, Point, StrokeStyle, Tool};
 use stonenote_ink::{Brush, Pressure};
 
+#[path = "media.rs"]
+mod media;
+
 const RED: StrokeStyle = StrokeStyle {
     brush: Brush::Fixed { width: 12. },
     rgb: [255, 0, 0],
@@ -49,7 +52,9 @@ fn compare(
     dpi: f64,
     size: [u32; 2],
 ) -> Vec<u8> {
-    reference.clear();
+    // Rebuild all ink from scratch while retaining the same source pixels.
+    reference.cache = Cache::default();
+    reference.meshes.clear();
     reference.plan.serial = true;
     reference.antialias = scene.antialias;
     let [w, h] = size;
@@ -242,4 +247,131 @@ fn translucent_cut_caps_are_independent_and_reversible() {
     assert_eq!(before, snapshot(&mut s, &c));
     assert!(c.redo() && c.redo());
     assert_eq!(red, snapshot(&mut s, &c));
+}
+
+#[test]
+fn rotating_placed_ink_invalidates_cached_geometry_and_replays_at_new_position() {
+    use stonenote_core::{Element, ElementEdit, Transform};
+    let mut s = scene(TextureFormat::Rgba8Unorm);
+    let mut c = Canvas::default();
+    let id = stroke(&mut c, RED, &[[10., 20.], [110., 20.]]);
+    let before = snapshot(&mut s, &c);
+    assert_eq!(pixel(&before, 50, 20), [255, 0, 0, 255]);
+    let delta = Transform::new([0., 1.], [240., 10.]).unwrap();
+    assert!(c.edit_elements(
+        0,
+        &[Element::Ink(id)],
+        ElementEdit::Transform {
+            delta,
+            scale_width: false
+        }
+    ));
+    let rotated = snapshot(&mut s, &c);
+    assert_eq!(pixel(&rotated, 50, 20), [255; 4]);
+    assert_eq!(pixel(&rotated, 220, 60), [255, 0, 0, 255]);
+    let opened = Canvas::decode(&c.snapshot().unwrap().encode().unwrap()).unwrap();
+    assert_eq!(snapshot(&mut s, &opened), rotated);
+    assert!(c.undo());
+    assert_eq!(snapshot(&mut s, &c), before);
+}
+
+#[test]
+fn long_selection_overlay_resizes_clips_to_start_page_and_disappears() {
+    use stonenote_core::PageSize;
+    let mut scene = scene(TextureFormat::Rgba8Unorm);
+    let size = PageSize::new([180., 100.]).unwrap();
+    let c = Canvas::paged(&[size, size]).unwrap();
+    let before = snapshot(&mut scene, &c);
+    let lines = (0..250)
+        .map(|y| [[42., y as f64], [42., (y + 1) as f64]])
+        .collect();
+    scene.set_selection_lines(Some((0, lines)));
+    let during = snapshot(&mut scene, &c);
+    assert_eq!(pixel(&during, 42, 50), [0, 107, 97, 255]);
+    for y in [110, 160] {
+        assert_eq!(pixel(&during, 42, y), pixel(&before, 42, y));
+    }
+    scene.set_selection_lines(None);
+    assert_eq!(snapshot(&mut scene, &c), before);
+    assert!(!c.can_undo());
+}
+
+#[test]
+#[ignore = "DX12 selection preview timing, with queue completion"]
+fn time_dense_selection_preview() {
+    use std::time::Instant;
+    use stonenote_core::{Element, ElementPreview, Transform};
+    let mut scene = scene(TextureFormat::Rgba8Unorm);
+    let (width, height) = (1280, 800);
+    let tex = scene.device.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = tex.create_view(&Default::default());
+    let mut c = Canvas::default();
+    let mut ids = std::collections::HashSet::new();
+    for count in [1000, 10000] {
+        for i in ids.len()..count {
+            let x = 120. + (i % 100) as f64 * 10.;
+            let y = 100. + (i / 100) as f64 * 6.;
+            let id = stroke(
+                &mut c,
+                StrokeStyle {
+                    brush: Brush::Fixed { width: 2. },
+                    ..RED
+                },
+                &[[x, y], [x + 5., y + 3.]],
+            );
+            ids.insert(Element::Ink(id));
+        }
+        let mut preview = ElementPreview {
+            members: std::sync::Arc::new(ids.clone()),
+            delta: Transform::default(),
+            scale_width: true,
+        };
+        let mut times = vec![];
+        scene.set_element_preview(None);
+        for i in 0..54 {
+            preview.delta =
+                Transform::around([620., 400.], 1., i as f64 * 0.002, [i as f64, 0.]).unwrap();
+            let start = Instant::now();
+            if i > 0 {
+                scene.set_element_preview(Some(preview.clone()));
+            }
+            scene.render(
+                &c,
+                Target {
+                    view: &view,
+                    cursor_dip: None,
+                    width,
+                    height,
+                    dpi: 1.,
+                },
+            );
+            scene.device.poll(PollType::wait_indefinitely()).unwrap();
+            if i >= 4 {
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+                assert_eq!(scene.updated, 0);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "{count} visible strokes, 50 frames ms p50={:.3} p95={:.3} p99={:.3} over8.33={}",
+            times[24],
+            times[47],
+            times[49],
+            times.iter().filter(|&&x| x > 8.33).count()
+        );
+    }
 }

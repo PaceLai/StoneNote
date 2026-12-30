@@ -65,6 +65,11 @@ public sealed partial class MainWindow
             CloseButtonText = primary.Length == 0 ? "确定" : close,
             DefaultButton = primary.Length == 0 ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
+        return await ShowModal(dialog);
+    }
+
+    private async Task<ContentDialogResult> ShowModal(ContentDialog dialog)
+    {
         dialog.Resources["AccentButtonBackground"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 21, 95, 84));
         dialog.Resources["AccentButtonBackgroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 27, 112, 99));
         dialog.Resources["AccentButtonBackgroundPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 15, 76, 67));
@@ -185,7 +190,7 @@ public sealed partial class MainWindow
         }
         finally { sn_finish_save(session, slot, snapshot, success ? 1 : 0); }
         if (closed) return;
-        if (!Modified(slot)) RetireLog(slot);
+        if (!Modified(slot)) await RetireLog(slot);
         UpdateFileTitle(Modified(CurrentSlot));
     }
 
@@ -224,11 +229,11 @@ public sealed partial class MainWindow
                     if (choice != ContentDialogResult.Secondary) return;
                 }
                 if (sn_install(session, incoming, error) < 0) throw new IOException(ErrorText(error));
-                RetireLog(slot);
                 ShowInstalled(slot, path);
+                await RetireLog(slot);
                 return;
             }
-            finally { sn_release_file(incoming); }
+            finally { await Task.Run(() => sn_release_file(incoming)); }
         }
     }
 
@@ -272,13 +277,30 @@ public sealed partial class MainWindow
             }
             if (save == null)
             {
-                var first = RetireLog(0);
-                var second = RetireLog(1);
-                if ((first ?? second) is string warning)
-                    await ShowFileDialog("无法清理恢复记录", warning);
-                allowClose = true;
-                Close();
-                return;
+                // The final decision covers the state just checked. Prevent
+                // new ink and shortcuts while the worker retires both logs.
+                dialogOpen = true;
+                Root.IsHitTestVisible = false;
+                sn_suspend_input(session, 1);
+                try
+                {
+                    var first = await RetireLog(0);
+                    var second = await RetireLog(1);
+                    if ((first ?? second) is string warning)
+                        await ShowFileDialog("无法清理恢复记录", warning);
+                    allowClose = true;
+                    Close();
+                    return;
+                }
+                finally
+                {
+                    if (!closed)
+                    {
+                        dialogOpen = false;
+                        Root.IsHitTestVisible = true;
+                        sn_suspend_input(session, 0);
+                    }
+                }
             }
             if (!await SaveSlot(save.Value)) return;
         }

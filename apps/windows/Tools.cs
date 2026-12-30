@@ -9,19 +9,22 @@ namespace StoneNote;
 
 public sealed partial class MainWindow
 {
-    private bool erasing;
+    private bool erasing, selecting;
     private Command eraser = Command.StrokeEraser;
     private double otherDiameter = 20;
 
     private void SetupTools()
     {
+        Shortcut(VirtualKey.V, () => Tick(Command.SelectObject));
+        Shortcut(VirtualKey.Delete, () => { if (selecting) Tick(Command.RemoveObject); });
+        Shortcut(VirtualKey.Escape, () => { if (selecting) SelectTool(false); });
         Shortcut(VirtualKey.B, () => SelectTool(false));
         Shortcut(VirtualKey.E, () => SelectTool(true));
         EraserSize.ValueChanged += (_, _) =>
         {
             SizeLabel.Text = $"{EraserSize.Value:0}";
             SizeHint.Text = $"{SizeLabel.Text} DIP · 不随画布缩放";
-            if (erasing) Tick(eraser, steps: EraserSize.Value);
+            if (erasing && !selecting) Tick(eraser, steps: EraserSize.Value);
         };
     }
 
@@ -39,7 +42,7 @@ public sealed partial class MainWindow
             EraserSize.Value = otherDiameter;
             otherDiameter = previous;
             // ValueChanged only sends a command when the diameters differ.
-            if (erasing && previous == EraserSize.Value) Tick(eraser, steps: previous);
+            if (erasing && !selecting && previous == EraserSize.Value) Tick(eraser, steps: previous);
         }
         SelectTool(true);
         Root.Focus(FocusState.Programmatic);
@@ -57,7 +60,7 @@ public sealed partial class MainWindow
 
     private void SelectTool(bool erase)
     {
-        if (erasing == erase || session == 0 || failed) return;
+        if ((!selecting && erasing == erase) || session == 0 || failed) return;
         Disarm();
         erasing = erase;
         var activeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 222, 238, 234));

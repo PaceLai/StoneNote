@@ -21,6 +21,8 @@ import com.pacelai.stonenote.runtime.Edit
 import com.pacelai.stonenote.runtime.InkTool
 import com.pacelai.stonenote.runtime.PageAction
 import com.pacelai.stonenote.runtime.PageInfo
+import com.pacelai.stonenote.runtime.InkRenderer
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -83,9 +85,44 @@ class CanvasTest {
         }
     }
 
+    @Test fun recoveryCleanupSkipsActiveLogsAndUnrecognizedDirectories() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val native = ready(scenario).renderer.documents
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val root = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "logs").toFile()
+            val store = DocumentStore(context.contentResolver, context.cacheDir, root, native)
+            fun blob(log: File) = File(log.path + ".assets", "a".repeat(64)).apply {
+                parentFile!!.mkdirs()
+                writeText("original")
+            }
+            try {
+                val active = File(root, "${java.util.UUID.randomUUID()}-pages.snr")
+                val held = blob(active)
+                store.bind(true, null, RecoveryEntry(active, true, 0))
+                val log = File(root, "${java.util.UUID.randomUUID()}-canvas.snr")
+                log.writeText("unsupported")
+                val protected = blob(log)
+                val unknown = blob(File(root, "unknown-canvas.snr"))
+                val orphan = blob(File(root, "${java.util.UUID.randomUUID()}-pages.snr"))
+                val entry = store.previous().single()
+                assertEquals(log, entry.file)
+                assertTrue(held.exists() && protected.exists() && unknown.exists())
+                assertFalse(orphan.exists())
+                store.delete(entry)
+                assertFalse(log.exists() || protected.exists())
+                store.release()
+                assertTrue(store.previous().isEmpty())
+                assertFalse(held.exists())
+            } finally {
+                store.release()
+                root.deleteRecursively()
+            }
+        }
+    }
+
     // Exercise the Activity and Compose interop as well as the native SurfaceView.
     // The coordinates below are percentages of the canvas, excluding system bars.
-    private class Pen(val activity: MainActivity, val view: SurfaceView) {
+    internal class Pen(val activity: MainActivity, val view: SurfaceView) {
         private val origin = IntArray(2).also { view.getLocationInWindow(it) }
         private var time = SystemClock.uptimeMillis()
         private var start = time
@@ -147,6 +184,47 @@ class CanvasTest {
             Thread.sleep(25)
         }
         fail("Document worker timed out")
+    }
+
+    @Test fun lassoAddsSubtractsDeletesAndUndoesWithoutWriting() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val model = ready(scenario)
+            fun path(vararg points: Pair<Int, Int>) = scenario.onActivity { a ->
+                with(Pen(a, a.canvas)) {
+                    send(MotionEvent.ACTION_DOWN, points.first().first, points.first().second)
+                    for ((x, y) in points.drop(1)) send(MotionEvent.ACTION_MOVE, x, y)
+                    send(MotionEvent.ACTION_UP, points.last().first, points.last().second, 0f)
+                }
+            }
+            fun count(expected: Int) {
+                repeat(120) {
+                    var ok = false
+                    scenario.onActivity { ok = model.history.selectionCount == expected }
+                    if (ok) return
+                    Thread.sleep(25)
+                }
+                fail("Expected $expected elements, got " + model.history)
+            }
+            fun edit(command: Edit) = scenario.onActivity { model.renderer.perform(command) }
+            path(30 to 45, 60 to 45)
+            path(30 to 70, 60 to 70)
+            awaitInk(scenario, 45, 45)
+            edit(Edit.Rectangle)
+            path(20 to 35, 75 to 55)
+            count(1)
+            edit(Edit.Add)
+            edit(Edit.Lasso)
+            path(15 to 59, 75 to 59, 75 to 80, 15 to 80)
+            count(2)
+            edit(Edit.Subtract)
+            path(15 to 59, 75 to 59, 75 to 80, 15 to 80)
+            count(1)
+            edit(Edit.DeleteObject)
+            count(0)
+            edit(Edit.Undo)
+            awaitInk(scenario, 45, 45)
+            scenario.onActivity { assertTrue(model.history.canRedo) }
+        }
     }
 
     @Test fun windowsRoundTrip() {
@@ -376,17 +454,22 @@ class CanvasTest {
         }
     }
 
-    private fun awaitPages(scenario: ActivityScenario<MainActivity>, number: Int, count: Int) {
+    private fun awaitPages(scenario: ActivityScenario<MainActivity>, number: Int, count: Int,
+                           modified: Boolean? = null) {
         var last = PageInfo()
+        var dirty = false
         repeat(120) {
             scenario.onActivity { a ->
                 assertNull(a.editor.renderer.error)
                 last = a.editor.pages
+                dirty = a.editor.history.modified(count > 0)
             }
-            if (last.count == count && (count == 0 || last.number == number)) return
+            // PageInfo and History arrive in separate main-looper callbacks.
+            if (last.count == count && (count == 0 || last.number == number) &&
+                (modified == null || modified == dirty)) return
             Thread.sleep(25)
         }
-        error("Expected page $number of $count, got $last")
+        error("Expected page $number of $count (modified=$modified), got $last (modified=$dirty)")
     }
 
     @Test fun pagedInkFollowsReorderAndDocumentsKeepTheirOwnViewsAndHistory() {
@@ -641,6 +724,210 @@ class CanvasTest {
             assertFalse("cancel drew a line", image.dark(50, 30))
             assertTrue(image.dark(50, 55))
             assertFalse("stale MOVE wrote ink", image.dark(80, 85))
+        }
+    }
+
+    // Opt-in, on a disposable emulator with the Rust export_media_note fixture.
+    @Test fun importDragUndoAndInsertPdfSheets() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("media") == "true")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val model = ready(scenario)
+            fun stage() {
+                scenario.onActivity { a ->
+                    model.files.readMedia(Uri.fromFile(File(a.filesDir, "sample.pdf")), model.pages)
+                }
+                awaitFile(scenario)
+                scenario.onActivity { assertEquals(2, model.files.importing?.pdfPages) }
+            }
+            stage()
+            scenario.recreate()
+            scenario.onActivity { assertSame(model, it.editor) }
+            scenario.onActivity { model.files.insertMedia(0, 0, "2") }
+            awaitFile(scenario)
+            ready(scenario)
+            val first = awaitInk(scenario, 50, 50)
+            assertEquals(Color.CYAN, first.getPixel(500, 250))
+            scenario.onActivity { a ->
+                assertTrue(model.history.selecting && model.history.selected)
+                assertFalse(model.fingerWriting)
+                with(Pen(a, a.canvas)) {
+                    val tool = MotionEvent.TOOL_TYPE_FINGER
+                    send(MotionEvent.ACTION_DOWN, 50, 50, tool = tool)
+                    send(MotionEvent.ACTION_MOVE, 70, 50, tool = tool)
+                }
+            }
+            awaitInk(scenario, 70, 50)
+            awaitInk(scenario, 50, 50, false)
+            scenario.onActivity { a ->
+                Pen(a, a.canvas).send(MotionEvent.ACTION_UP, 70, 50, tool = MotionEvent.TOOL_TYPE_FINGER)
+                model.renderer.perform(Edit.Undo)
+            }
+            awaitInk(scenario, 50, 50)
+            awaitInk(scenario, 70, 50, false)
+            scenario.onActivity { model.renderer.perform(Edit.Undo) }
+            awaitInk(scenario, 50, 50, false)
+            scenario.onActivity {
+                assertFalse(model.history.modified(false))
+                model.renderer.page(PageAction.SwitchCanvas, model.pages)
+            }
+            awaitPages(scenario, 1, 1)
+            stage()
+            scenario.onActivity { model.files.insertMedia(0, 2, "2,1") }
+            awaitFile(scenario)
+            ready(scenario)
+            scenario.onActivity {
+                assertEquals(3, model.pages.count)
+                assertTrue(model.history.modified(true))
+                model.renderer.perform(Edit.Undo)
+            }
+            awaitPages(scenario, 1, 1, modified = false)
+            scenario.onActivity { assertFalse(model.history.modified(true)) }
+        }
+    }
+
+    @Test fun limitedMediaKeepsAlphaAndShowsDecodeFailure() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("media") == "true")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val editor = ready(scenario)
+            val frames = ConcurrentLinkedQueue<InkRenderer.Frame>()
+            editor.renderer.observeFrame = { frames.add(it) }
+            scenario.onActivity {
+                editor.files.open(Uri.fromFile(File(it.filesDir, "overlap.stonenote")))
+            }
+            awaitFile(scenario)
+            for (attempt in 1..500) {
+                if (frames.any { it.uploaded > 0 } && frames.lastOrNull()?.pendingMedia == false) break
+                Thread.sleep(25)
+            }
+            val final = frames.last()
+            assertTrue(final.incomplete)
+            assertFalse(final.pendingMedia)
+            assertTrue(frames.all { it.uploaded <= 1 shl 20 })
+            lateinit var bitmap: Bitmap
+            scenario.onActivity {
+                bitmap = Bitmap.createBitmap(it.canvas.width, it.canvas.height, Bitmap.Config.ARGB_8888)
+            }
+            copy(scenario, bitmap)
+            scenario.onActivity { a ->
+                val density = a.resources.displayMetrics.density
+                fun pixel(x: Int, y: Int) = bitmap.getPixel((x*density).toInt(), (y*density).toInt())
+                // The lower point falls outside the affordable detail tiles.
+                for (y in listOf(10, 142)) {
+                    val mixed = pixel(80,y)
+                    assertTrue(Color.red(mixed) in 125..130 && Color.green(mixed) == 0 &&
+                        Color.blue(mixed) in 126..130)
+                }
+                val error = pixel(190, 10)
+                assertTrue(Color.red(error) == 255 && Color.green(error) in 238..242 &&
+                    Color.blue(error) in 228..232)
+                assertFalse(editor.history.modified(false) || editor.history.canUndo)
+            }
+            val count = frames.size
+            Thread.sleep(400)
+            assertEquals(count, frames.size)
+        }
+    }
+
+    @Test fun mediaWakeRecreateAndWrite() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("media") == "true")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val editor = ready(scenario)
+            val frames = ConcurrentLinkedQueue<InkRenderer.Frame>()
+            editor.renderer.observeFrame = { frames.add(it) }
+            lateinit var source: File
+            lateinit var saved: File
+            val begin = SystemClock.uptimeNanos()
+            scenario.onActivity { a ->
+                source = File(a.filesDir, "media.stonenote")
+                saved = File.createTempFile("unchanged", ".stonenote", a.cacheDir)
+                editor.files.open(Uri.fromFile(source))
+            }
+            awaitFile(scenario)
+
+            fun settled() {
+                for (attempt in 1..300) {
+                    if (frames.any { it.uploaded > 0 } && frames.lastOrNull()?.pendingMedia == false) break
+                    Thread.sleep(20)
+                }
+                val samples = frames.toList()
+                assertTrue(samples.any { it.uploaded > 0 })
+                assertFalse(samples.last().pendingMedia)
+                assertTrue(samples.all { !it.incomplete && it.uploaded <= 1 shl 20 })
+                Thread.sleep(400)
+                assertEquals("media should stop requesting frames", samples.size, frames.size)
+                lateinit var pixels: Bitmap
+                scenario.onActivity { a ->
+                    pixels = Bitmap.createBitmap(a.canvas.width, a.canvas.height, Bitmap.Config.ARGB_8888)
+                }
+                copy(scenario, pixels)
+                scenario.onActivity { a ->
+                    val scale = a.resources.displayMetrics.density
+                    fun pixel(x: Int, y: Int) = pixels.getPixel((x * scale).toInt(), (y * scale).toInt())
+                    assertEquals(Color.CYAN, pixel(180, 70))
+                    val red = pixel(60, 60)
+                    assertTrue(Color.red(red) in 125..131 && Color.green(red) in 124..130)
+                    assertEquals(Color.RED, pixel(100, 150))
+                    assertFalse(editor.history.modified(false) || editor.history.canUndo || editor.history.canRedo)
+                }
+            }
+
+            settled()
+            val initial = frames.toList()
+            val first = initial.first { it.uploaded > 0 }
+            val hd = initial.last { it.uploaded > 0 }
+            android.util.Log.i("MediaTest", "open to preview=${(first.submit - begin) / 1e6} ms hd=${(hd.submit - begin) / 1e6} ms uploads=${initial.map { it.uploaded }}")
+            frames.clear()
+            scenario.recreate()
+            assertSame(editor, ready(scenario))
+            settled()
+            scenario.onActivity { editor.files.save(false, Uri.fromFile(saved)) }
+            awaitFile(scenario)
+            assertArrayEquals(source.readBytes(), saved.readBytes())
+
+            // A cold surface with continuous synthetic stylus moves.
+            frames.clear()
+            scenario.recreate()
+            assertSame(editor, ready(scenario))
+            var hz = 60f
+            scenario.onActivity { a -> hz = a.canvas.display.refreshRate }
+            val cadence = 1e9 / hz
+            lateinit var pen: Pen
+            scenario.onActivity { a ->
+                pen = Pen(a, a.canvas)
+                pen.send(MotionEvent.ACTION_DOWN, 12, 45)
+            }
+            val start = SystemClock.uptimeNanos()
+            repeat(180) { i ->
+                val delay = ((start + (i + 1) * cadence - SystemClock.uptimeNanos()) / 1e6).toLong()
+                if (delay > 0) Thread.sleep(delay)
+                scenario.onActivity { pen.send(MotionEvent.ACTION_MOVE, 12 + i * 75 / 180, 45 + i % 10) }
+            }
+            scenario.onActivity { pen.send(MotionEvent.ACTION_UP, 87, 54, 0f) }
+            Thread.sleep(400)
+            editor.renderer.observeFrame = null
+            val writing = frames.filter { it.begin >= start }
+            val ms = writing.map { (it.submit - it.begin) / 1e6 }.sorted()
+            assertTrue(ms.isNotEmpty())
+            assertTrue(frames.all { !it.incomplete && it.uploaded <= 1 shl 20 })
+            val peak = File("/proc/self/status").readLines().first { it.startsWith("VmHWM:") }
+            android.util.Log.i("MediaTest", "writing=${ms.size} withTiles=${writing.count { it.uploaded > 0 }} " +
+                "p50=${ms[(ms.size - 1) / 2]} p95=${ms[(ms.size * 95 - 1) / 100]} max=${ms.last()} ms " +
+                "over=${ms.count { it > cadence / 1e6 }} budget=${cadence / 1e6} ms $peak")
+            scenario.onActivity {
+                assertTrue(editor.history.modified(false) && editor.history.canUndo)
+                editor.renderer.perform(Edit.Undo)
+            }
+            for (attempt in 1..100) {
+                var undone = false
+                scenario.onActivity { undone = editor.history.canRedo }
+                if (undone) break
+                Thread.sleep(20)
+            }
+            scenario.onActivity {
+                assertTrue(editor.history.canRedo)
+                assertFalse(editor.history.modified(false) || editor.history.canUndo)
+            }
+            saved.delete()
         }
     }
 }

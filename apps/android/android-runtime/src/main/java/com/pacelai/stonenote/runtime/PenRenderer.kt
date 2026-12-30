@@ -16,7 +16,11 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
     private var penDevice: Int? = null
     private var penId = -1
     private var history = 0
+    private var fingerWriting = false
+    private var selecting = false
     private val pageBuffer = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder())
+    private val editBuffer = ByteBuffer.allocateDirect(48).order(ByteOrder.nativeOrder())
+    private var lastBox: SelectionBox? = null
     private var pageState = PageInfo()
     private var pageDirty = true
 
@@ -24,6 +28,7 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
     // query page state. The UI only hears about actual changes of sheet/layout.
     override fun onPresented(vsync: Long, begin: Long, submit: Long) {
         if (pageDirty) publishPages()
+        if (history and 16 != 0) publishHistory()
     }
 
     private fun publishPages() {
@@ -57,9 +62,26 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
     private fun publishHistory() {
         val flags = NativeInk.history()
         if (flags < 0) return fail(NativeInk.info())
-        if (flags == history) return
+        val box = if (open && flags ushr 16 != 0) {
+            if (NativeInk.editInfo(editBuffer) < 0) return fail(NativeInk.info())
+            with(editBuffer) {
+                SelectionBox(getDouble(0), getDouble(8), getDouble(16), getDouble(24),
+                    getDouble(32).toInt(), getDouble(40)).takeIf { it.flags != 0 }
+            }
+        } else null
+        if (flags == history && box == lastBox) return
+        lastBox = box
         history = flags
-        ui.post { historyChanged(History(flags and 1 != 0, flags and 2 != 0, flags ushr 2)) }
+        ui.post {
+            val active = flags and 16 != 0
+            if (selecting != active) {
+                resetGestures()
+                selecting = active
+                fingers.write = fingerWriting || selecting
+            }
+            historyChanged(History(flags and 1 != 0, flags and 2 != 0, (flags ushr 2) and 3,
+                active, flags and 32 != 0, flags ushr 9, box))
+        }
     }
 
     val documents = NativeDocuments(handler) { installed ->
@@ -74,10 +96,11 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
     }
 
     fun select(preset: InkPreset) = edit(preset.tool.code, preset.argb, preset.width)
-    fun perform(action: Edit) = edit(action.code)
+    fun perform(action: Edit, value: Double = 0.0) = edit(action.code, width = value)
     fun fingerWriting(enabled: Boolean) {
         resetGestures()
-        fingers.write = enabled
+        fingerWriting = enabled
+        fingers.write = enabled || selecting
         edit(if (enabled) 8 else 7)
     }
 
@@ -191,6 +214,7 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
                 if (result < 0) return@post fail(NativeInk.info())
                 if (result > 0) schedule()
                 if (action != MotionEvent.ACTION_MOVE || cancelled) publishHistory()
+                if (history and 16 != 0 && pageState.paged) pageDirty = true
             } finally {
                 if (rows.capacity() == BATCH_SIZE * POINTER_ROW_BYTES) free.offer(rows)
             }

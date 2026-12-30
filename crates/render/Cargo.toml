@@ -6,9 +6,11 @@ edition.workspace = true
 [dependencies]
 stonenote-core.workspace = true
 stonenote-ink.workspace = true
+stonenote-media = { path = "../media" }
 wgpu.workspace = true
 bytemuck = "1"
 
 [target.'cfg(windows)'.dev-dependencies]
+png = "=0.18.1"
 wgpu = { workspace = true, features = ["dx12"] }
 pollster = "0.4"

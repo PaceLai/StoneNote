@@ -1,32 +1,56 @@
 use crate::content::{InkContent, InkEdit, RangeEdit};
-use crate::{Layout, pages::PageEdit};
+use crate::elements::{Batch, Groups};
+use crate::{Layout, document::PageContent, media, pages::PageEdit};
 
 // A single drag may return to a previously cut sheet. Replay the batches
 // in reverse order as well as reversing the local edits in each batch.
-type EraseBatch = (usize, Vec<RangeEdit>);
+type EraseBatch = (usize, Vec<RangeEdit>, Groups);
 
 enum Step {
     Ink(usize, InkEdit),
     Erase(Vec<EraseBatch>),
     Page(Box<PageEdit>),
+    Media(usize, Box<media::Edit>),
+    Batch(usize, Box<Batch>),
+    Clear(usize, Box<(InkContent, Vec<media::Object>, Groups)>),
 }
 
 impl Step {
     fn apply(
         self,
-        contents: &mut Vec<InkContent>,
+        contents: &mut Vec<PageContent>,
         layout: &mut Layout,
         target: &mut usize,
     ) -> Self {
         match self {
-            Self::Ink(page, edit) => Self::Ink(page, edit.apply(&mut contents[page])),
+            Self::Batch(page, batch) => {
+                Self::Batch(page, Box::new(batch.apply(&mut contents[page])))
+            }
+            Self::Ink(page, edit) => Self::Ink(page, edit.apply(&mut contents[page].ink)),
             Self::Erase(batches) => Self::Erase(
                 batches
                     .into_iter()
                     .rev()
-                    .map(|(page, edits)| (page, RangeEdit::replay(edits, &mut contents[page])))
+                    .map(|(page, edits, groups)| {
+                        let c = &mut contents[page];
+                        (
+                            page,
+                            RangeEdit::replay(edits, &mut c.ink),
+                            std::mem::replace(&mut c.groups, groups),
+                        )
+                    })
                     .collect(),
             ),
+            Self::Media(page, edit) => {
+                Self::Media(page, Box::new(edit.apply(&mut contents[page].media)))
+            }
+            Self::Clear(page, mut saved) => {
+                let content = &mut contents[page];
+                std::mem::swap(&mut content.ink, &mut saved.0);
+                std::mem::swap(&mut content.groups, &mut saved.2);
+                std::mem::swap(&mut content.media.objects, &mut saved.1);
+                Self::Clear(page, saved)
+            }
             Self::Page(edit) => {
                 let (inverse, focus) = edit.apply(layout, contents).expect("reversible page edit");
                 *target = focus;
@@ -41,6 +65,7 @@ impl Step {
 pub(super) struct History {
     // A new stroke leaves the renderer's completed prefix unchanged.
     pub(super) edit_revision: u64,
+    pub(super) last_object: Option<media::ObjectId>,
     // Stable across undo/redo. A new branch never reuses an old save point.
     serial: u64,
     undo: Vec<(u64, Step)>,
@@ -58,6 +83,7 @@ impl History {
     }
 
     fn edited_existing(&mut self) {
+        self.last_object = None;
         self.serial += 1;
         self.edit_revision += 1;
         self.redo.clear();
@@ -79,34 +105,57 @@ impl History {
     /// A no-op leaves both the pending gesture and redo branch intact.
     pub fn record(&mut self, page: usize, inverse: Option<InkEdit>) -> bool {
         let Some(inverse) = inverse else { return false };
-        self.finish();
-        self.edited_existing();
-        self.undo.push((self.serial, Step::Ink(page, inverse)));
+        self.commit(Step::Ink(page, inverse));
         true
     }
 
     pub fn page_changed(&mut self, inverse: PageEdit) {
-        debug_assert!(self.pending.is_empty());
+        self.commit(Step::Page(Box::new(inverse)));
+    }
+    pub fn media_changed(&mut self, page: usize, inverse: media::Edit, id: media::ObjectId) {
+        self.commit(Step::Media(page, Box::new(inverse)));
+        self.last_object = Some(id);
+    }
+    pub fn batch(&mut self, page: usize, batch: Batch) {
+        self.commit(Step::Batch(page, Box::new(batch)));
+    }
+    pub fn cleared(
+        &mut self,
+        page: usize,
+        ink: InkContent,
+        objects: Vec<media::Object>,
+        groups: Groups,
+    ) {
+        self.commit(Step::Clear(page, Box::new((ink, objects, groups))));
+    }
+    fn commit(&mut self, step: Step) {
+        self.finish();
         self.edited_existing();
-        self.undo.push((self.serial, Step::Page(Box::new(inverse))));
+        self.undo.push((self.serial, step));
     }
 
-    pub fn extend_erase(&mut self, page: usize, apply: impl FnOnce(&mut Vec<RangeEdit>)) {
-        if let Some((last, edits)) = self.pending.last_mut()
+    pub fn extend_erase(
+        &mut self,
+        page: usize,
+        groups: &mut Groups,
+        apply: impl FnOnce(&mut Vec<RangeEdit>, &mut Groups),
+    ) {
+        if let Some((last, edits, _)) = self.pending.last_mut()
             && *last == page
         {
             let before = edits.len();
-            apply(edits);
+            apply(edits, groups);
             if edits.len() == before {
                 return;
             }
         } else {
             let mut edits = Vec::new();
-            apply(&mut edits);
+            let before = groups.clone();
+            apply(&mut edits, groups);
             if edits.is_empty() {
                 return;
             }
-            self.pending.push((page, edits));
+            self.pending.push((page, edits, before));
         }
         self.edited_existing();
     }
@@ -121,7 +170,7 @@ impl History {
     pub fn replay(
         &mut self,
         redo: bool,
-        contents: &mut Vec<InkContent>,
+        contents: &mut Vec<PageContent>,
         layout: &mut Layout,
         target: &mut usize,
     ) -> bool {
@@ -132,6 +181,10 @@ impl History {
         };
         let Some((id, step)) = from.pop() else {
             return false;
+        };
+        self.last_object = match &step {
+            Step::Media(page, edit) => Some(edit.object(&contents[*page].media)),
+            _ => None,
         };
         to.push((id, step.apply(contents, layout, target)));
         self.edit_revision += 1;

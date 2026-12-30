@@ -1,10 +1,10 @@
 //! Page edits change the layout and move containers, never their samples.
 //! History applies the exact inverse in the document order of the same step.
-use crate::{Canvas, Layout, PageSize, Point, View, content::InkContent};
+use crate::{Canvas, Layout, PageSize, Point, View, document::PageContent};
 
 pub(super) enum PageEdit {
-    Insert(usize, PageSize, InkContent),
-    Remove(usize),
+    Insert(usize, Vec<(PageSize, PageContent)>),
+    Remove(usize, usize),
     Move(usize, usize),
     Resize(usize, PageSize),
 }
@@ -19,9 +19,11 @@ impl PageEdit {
         }
         let mut sizes: Vec<_> = layout.sizes().collect();
         match *self {
-            Self::Insert(at, size, _) if at <= n => sizes.insert(at, size),
-            Self::Remove(at) if n > 1 && at < n => {
-                sizes.remove(at);
+            Self::Insert(at, ref batch) if at <= n && !batch.is_empty() => {
+                sizes.splice(at..at, batch.iter().map(|(size, _)| *size));
+            }
+            Self::Remove(at, count) if count > 0 && count < n && at <= n - count => {
+                sizes.drain(at..at + count);
             }
             Self::Move(from, to) if from < n && to < n && from != to => {
                 let size = sizes.remove(from);
@@ -36,25 +38,27 @@ impl PageEdit {
     pub fn apply(
         self,
         layout: &mut Layout,
-        contents: &mut Vec<InkContent>,
+        contents: &mut Vec<PageContent>,
     ) -> Option<(Self, usize)> {
         let next = self.next_layout(layout)?;
         let previous = |index| layout.sizes().nth(index).unwrap();
         let (inverse, focus) = match self {
-            Self::Insert(at, _, ink) => {
-                contents.insert(at, ink);
-                (Self::Remove(at), at)
+            Self::Insert(at, batch) => {
+                let count = batch.len();
+                contents.splice(at..at, batch.into_iter().map(|(_, page)| page));
+                (Self::Remove(at, count), at)
             }
-            Self::Remove(at) => {
-                let ink = contents.remove(at);
-                (
-                    Self::Insert(at, previous(at), ink),
-                    at.min(contents.len() - 1),
-                )
+            Self::Remove(at, count) => {
+                let batch = layout
+                    .sizes()
+                    .skip(at)
+                    .zip(contents.drain(at..at + count))
+                    .collect();
+                (Self::Insert(at, batch), at.min(contents.len() - 1))
             }
             Self::Move(from, to) => {
-                let ink = contents.remove(from);
-                contents.insert(to, ink);
+                let page = contents.remove(from);
+                contents.insert(to, page);
                 (Self::Move(to, from), to)
             }
             Self::Resize(at, _) => (Self::Resize(at, previous(at)), at),
@@ -79,7 +83,7 @@ impl Canvas {
         Some((index, PageSize::new(layout.page(index)?.size)?))
     }
 
-    fn change_pages(&mut self, edit: PageEdit) -> bool {
+    pub(super) fn change_pages(&mut self, edit: PageEdit) -> bool {
         if self.has_contact() {
             return false;
         }
@@ -92,10 +96,13 @@ impl Canvas {
 
     /// Zero-based insertion position. The page count appends at the end.
     pub fn insert_page(&mut self, index: usize, size: PageSize) -> bool {
-        self.change_pages(PageEdit::Insert(index, size, InkContent::default()))
+        self.change_pages(PageEdit::Insert(
+            index,
+            vec![(size, PageContent::default())],
+        ))
     }
     pub fn remove_page(&mut self, index: usize) -> bool {
-        self.change_pages(PageEdit::Remove(index))
+        self.change_pages(PageEdit::Remove(index, 1))
     }
     pub fn move_page(&mut self, from: usize, to: usize) -> bool {
         self.change_pages(PageEdit::Move(from, to))

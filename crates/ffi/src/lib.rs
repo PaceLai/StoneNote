@@ -4,10 +4,15 @@ use std::{
     collections::VecDeque,
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use stonenote_core::{Stroke, StrokeId, Tool};
 use stonenote_session::{
     Command, Phase, Pointer, PointerSample, PointerTool, Session as EditSession, Tilt,
+    media::ObjectAction,
 };
 mod files;
 mod pages;
@@ -105,6 +110,7 @@ struct Metrics {
     age: Series,
     frames: Series,
     last: Option<(usize, u32, u64)>,
+    presents: u64,
     present: VecDeque<u64>,
     modes: [u64; 3],
     peak: usize,
@@ -135,6 +141,7 @@ impl Metrics {
     fn frame(&mut self, t: u64) {
         let n = now();
         self.frames.add(ms(n, t));
+        self.presents += 1;
         self.present.push_back(n);
         while self.present.front().is_some_and(|p| n - *p >= hz()) {
             self.present.pop_front();
@@ -189,7 +196,26 @@ struct Record {
     _recv: u64,
     _sample: Sample,
 }
+// A completion can race with present. Consume the signal before drawing,
+// independently of the edit session's redraw bit. The static WinUI callback
+// only posts to the dispatcher and coalesces input and media notifications.
+struct MediaWake {
+    ready: AtomicBool,
+    post: Wake,
+}
+impl MediaWake {
+    fn notify(&self) {
+        if !self.ready.swap(true, Ordering::Release) {
+            (self.post)();
+        }
+    }
+    fn take(&self) -> bool {
+        self.ready.swap(false, Ordering::Acquire)
+    }
+}
+
 struct Session {
+    media: Arc<MediaWake>,
     input: Input,
     input_suspended: bool,
     gpu: Renderer,
@@ -215,6 +241,9 @@ impl Session {
             // pointer packets during a modal prompt, but keep driver errors.
             if self.input_suspended && !matches!(p.event, Event::Error(_) | Event::Ready(_)) {
                 continue;
+            }
+            if edit.selecting() {
+                edit.selection_modifiers(p.shift, p.alt);
             }
             match p.event {
                 Event::Pen(rows, pan) => {
@@ -355,6 +384,19 @@ impl Session {
             }
             // The queue has been consumed with the previous style.
             14 => settings::set_pen_color(edit, args)?,
+            30 => edit.set_selecting(true),
+            35..=44 => edit.selection_command(op),
+            45..=52 => {
+                edit.edit_command(op, args[2]);
+            }
+            31..=34 => {
+                edit.object_action(match op {
+                    31 => ObjectAction::Raise,
+                    32 => ObjectAction::Lower,
+                    33 => ObjectAction::Rotate,
+                    _ => ObjectAction::Delete,
+                });
+            }
             _ => {
                 let command = match op {
                     4 => Some(Command::Clear),
@@ -369,24 +411,49 @@ impl Session {
                 }
             }
         }
+        if self.media.take() {
+            edit.request_redraw();
+        }
+        if edit.needs_redraw() {
+            self.gpu.scene.set_interaction(
+                edit.preview().map(|p| (p.id, p.placement)),
+                edit.handle_frame(),
+            );
+            self.gpu.scene.set_element_preview(edit.element_preview());
+            self.gpu.scene.set_selection_lines(edit.selection_lines());
+        }
         if edit.needs_redraw() && self.gpu.draw(edit.canvas(), dpi, edit.cursor())? {
+            if edit.selecting() {
+                edit.displayed_objects(self.gpu.scene.displayed_objects());
+            }
             m.frame(t);
             edit.presented();
+            if self.gpu.scene.media_status().needs_frame {
+                // Cached uploads get another dispatcher turn, not the 100 ms
+                // surface-retry timer. An outstanding decode wakes us itself.
+                self.media.notify();
+            }
         }
         let c = edit.canvas();
         let changed_layout = c.layout().id() != old_layout;
         // Positive result bits mirror Native.FrameFlags. Only bit 0 needs a retry.
+        let media = self.gpu.scene.media_status();
         Ok(i32::from(edit.needs_redraw())
             | (i32::from(c.can_undo()) << 1)
             | (i32::from(c.can_redo()) << 2)
             | (i32::from(c.layout().is_paged()) << 3)
             | (i32::from(changed_layout || old_view != c.view || resized) << 4)
-            | (i32::from(c.is_modified()) << 5))
+            | (i32::from(c.is_modified()) << 5)
+            | (edit.selection_flags() << 9)
+            | (i32::from(edit.selecting()) << 6)
+            | (i32::from(edit.selected_object().is_some()) << 7)
+            | (i32::from(media.failed != 0 || media.limited) << 8))
     }
     fn info(&self) -> String {
         let m = &self.stats;
+        let media = self.gpu.scene.media_status();
         format!(
-            "{}  ·  DX12\nPointer Raw  ·  线程 {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n读取错误    {}\n{}",
+            "{}  ·  DX12\nPointer Raw  ·  线程 {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n呈现    {}    媒体上传    {} B\n媒体纹理    {} B    待刷新    {}\n解码失败    {}    受限    {}\n读取错误    {}\n{}",
             self.gpu.adapter,
             m.thread,
             m.pressure.summary(self.edit.canvas().pressure()),
@@ -408,6 +475,12 @@ impl Session {
             self.gpu.scene.visible,
             self.edit.canvas().stroke_count(),
             self.gpu.scene.updated,
+            m.presents,
+            media.uploaded,
+            media.gpu_bytes,
+            u8::from(media.waiting || media.needs_frame),
+            media.failed,
+            u8::from(media.limited),
             m.errors,
             m.last_error
         )
@@ -464,10 +537,23 @@ extern "C" fn sn_open(
 ) -> *mut Session {
     guard(out, std::ptr::null_mut(), || {
         let area = l.area();
-        let gpu = unsafe { Renderer::new(panel, area[2] as u32, area[3] as u32) }?;
+        let mut gpu = unsafe { Renderer::new(panel, area[2] as u32, area[3] as u32) }?;
+        let media = Arc::new(MediaWake {
+            ready: AtomicBool::new(false),
+            post: wake,
+        });
+        let signal = Arc::downgrade(&media);
+        gpu.scene
+            .enable_media(move || {
+                if let Some(signal) = signal.upgrade() {
+                    signal.notify();
+                }
+            })
+            .map_err(|e| e.to_string())?;
         let input = Input::start(parent, area, wake)?;
         let clock = std::num::NonZeroU64::new(hz()).expect("QPC frequency");
         Ok(Box::into_raw(Box::new(Session {
+            media,
             input,
             input_suspended: false,
             gpu,
@@ -498,6 +584,17 @@ extern "C" fn sn_tick(
         }
         Ok(result)
     })
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_edit_info(s: &Session, out: &mut [f64; 6]) {
+    *out = s.edit.edit_info();
+}
+#[unsafe(no_mangle)]
+extern "C" fn sn_edit_region(s: &mut Session, left: i32, top: i32, right: i32, bottom: i32) {
+    let rect = (left < right && top < bottom).then_some([left, top, right, bottom]);
+    if !s.input_suspended {
+        s.input.set_exclusion(s.area, rect);
+    }
 }
 #[unsafe(no_mangle)]
 extern "C" fn sn_stats(s: &Session, out: *mut u16) {
@@ -604,6 +701,34 @@ mod tests {
         p.push(&canvas.strokes()[3], None);
         assert!(p.summary(canvas.pressure()).contains("5.00"));
     }
+    #[test]
+    fn media_wake_during_present_survives_the_edit_acknowledgement() {
+        use std::sync::atomic::AtomicUsize;
+        static POSTS: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn post() {
+            POSTS.fetch_add(1, Ordering::Relaxed);
+        }
+        let signal = MediaWake {
+            ready: AtomicBool::new(false),
+            post,
+        };
+        let mut edit = EditSession::new(10_000_000.try_into().unwrap());
+        signal.notify();
+        signal.notify();
+        assert_eq!(POSTS.load(Ordering::Relaxed), 1);
+        assert!(signal.take());
+        edit.request_redraw();
+        std::thread::scope(|s| {
+            s.spawn(|| signal.notify());
+        });
+        edit.presented();
+        assert!(!edit.needs_redraw());
+        assert!(signal.take());
+        assert!(!signal.take());
+        assert_eq!(POSTS.load(Ordering::Relaxed), 2);
+        assert!(!edit.canvas().is_modified() && !edit.canvas().can_undo());
+    }
+
     #[test]
     fn nearest_rank() {
         let mut s = Series::default();

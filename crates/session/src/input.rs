@@ -18,6 +18,7 @@ pub struct PenBindings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Selection,
     Selected,
     Erase,
     Pan,
@@ -27,6 +28,7 @@ enum Action {
 pub(super) struct Contact {
     pointer: Pointer,
     action: Action,
+    finger_tap: Option<Point>,
 }
 
 impl Contact {
@@ -104,11 +106,21 @@ impl Session {
         }
     }
 
+    pub(super) fn show_cursor(&self) -> bool {
+        !self.selecting()
+            || self
+                .active_pointer
+                .is_some_and(|c| c.action == Action::Erase)
+    }
+
     fn action(&self, s: &PointerSample) -> Action {
         match s.pointer.tool {
             PointerTool::Eraser if self.bindings.eraser_tip_pans => Action::Pan,
             PointerTool::Pen if self.bindings.secondary_pans && s.buttons.secondary => Action::Pan,
             PointerTool::Pen if s.buttons.primary => Action::Erase,
+            _ if self.selecting() && s.pan => Action::Pan,
+            PointerTool::Finger if self.selecting() && !self.finger_edits(s.pos) => Action::Pan,
+            _ if self.selecting() => Action::Selection,
             _ => Action::Selected,
         }
     }
@@ -148,6 +160,10 @@ impl Session {
 
     fn end_active(&mut self) {
         if let Some(old) = self.active_pointer.take() {
+            if old.action == Action::Selection {
+                self.cancel_preview();
+            }
+            self.redraw |= self.selecting() && old.action == Action::Erase;
             self.current.canvas.end(old.pointer.id);
             self.clear_override();
         }
@@ -173,7 +189,7 @@ impl Session {
                 self.bindings.eraser_tip_pans || self.input_mode == InputMode::PenAndMouse
             }
             PointerTool::Finger => {
-                self.input_mode == InputMode::PenAndFinger
+                (self.input_mode == InputMode::PenAndFinger || self.selecting())
                     && self
                         .active_pointer
                         .is_none_or(|active| active.pointer.tool == PointerTool::Finger)
@@ -198,6 +214,30 @@ impl Session {
         }
 
         if !s.in_contact || matches!(s.phase, Phase::Up | Phase::Hover) {
+            if owns
+                && self
+                    .active_pointer
+                    .is_some_and(|a| a.action == Action::Selection)
+            {
+                if s.phase == Phase::Up {
+                    self.update_selection(s.pos);
+                    self.finish_selection();
+                }
+                self.end_active();
+                return None;
+            }
+            // A tap outside the frame can select or dismiss. A drag there only pans.
+            if owns
+                && s.phase == Phase::Up
+                && self.selecting()
+                && let Some(pos) = self.active_pointer.and_then(|a| a.finger_tap)
+                && (pos[0] - s.pos[0]).hypot(pos[1] - s.pos[1]) < 4.
+            {
+                self.end_active();
+                self.begin_selection(pos);
+                self.finish_selection();
+                return None;
+            }
             // A mouse release can include the final drag segment. Only sweep
             // an already active eraser; a pen lift never extends the stroke.
             if owns
@@ -220,19 +260,39 @@ impl Session {
             return None;
         }
         // Latch only side-button actions. Existing keyboard/mouse pan remains live.
-        let action = match self.active_pointer {
-            Some(active) => active.action,
+        let starting = self.active_pointer.is_none();
+        let action = match self.active_pointer.as_mut() {
+            Some(active) => {
+                active.finger_tap = None;
+                active.action
+            }
             None => {
                 let action = self.action(&s);
                 if action == Action::Erase {
+                    self.deselect();
                     self.current
                         .canvas
                         .set_temporary_tool(Some(self.last_eraser));
                 }
-                self.active_pointer = Some(Contact { pointer: p, action });
+                let finger_tap =
+                    (self.selecting() && p.tool == PointerTool::Finger && action == Action::Pan)
+                        .then_some(s.pos);
+                self.active_pointer = Some(Contact {
+                    pointer: p,
+                    action,
+                    finger_tap,
+                });
                 action
             }
         };
+        if action == Action::Selection {
+            if starting {
+                self.begin_selection(s.pos);
+            } else {
+                self.update_selection(s.pos);
+            }
+            return None;
+        }
         self.contact(
             p.id,
             s.time,

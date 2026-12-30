@@ -10,10 +10,12 @@ crate-type = ["cdylib"]
 stonenote-core.workspace = true
 stonenote-ink.workspace = true
 stonenote-session.workspace = true
+stonenote-media = { path = "../media" }
 stonenote-render = { path = "../render" }
 wgpu = { workspace = true, features = ["vulkan"] }
 pollster = "0.4"
 
 [dev-dependencies]
+stonenote-media = { path = "../media" }
 stonenote-core.workspace = true
 stonenote-session.workspace = true

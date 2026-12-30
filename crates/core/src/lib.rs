@@ -2,8 +2,11 @@
 //! same monotonic clock as samples, including changes between two history rows.
 mod content;
 mod document;
+mod elements;
 mod history;
+pub use elements::{Element, ElementEdit, ElementPreview, Group, GroupId, rotation_handle};
 mod layout;
+pub mod media;
 mod pages;
 pub mod storage;
 mod stroke;
@@ -11,7 +14,7 @@ mod viewport;
 pub use layout::{Layout, PageRect, PageSize};
 pub use pages::PageFit;
 use stonenote_ink::{Brush, Geometry, Pressure, Sweep};
-pub use stonenote_ink::{Point, RawSample};
+pub use stonenote_ink::{Point, RawSample, Transform};
 pub use stroke::{Stroke, StrokeId};
 pub use viewport::View;
 
@@ -249,6 +252,14 @@ impl Canvas {
     pub fn edit_revision(&self) -> u64 {
         self.document.edit_revision()
     }
+    /// A single free-object edit since this document revision leaves the
+    /// completed ink prefix intact. Skipped edits require a full refresh.
+    pub fn object_edit_since(&self, revision: u64) -> Option<media::ObjectId> {
+        if revision.checked_add(1)? != self.edit_revision() {
+            return None;
+        }
+        self.document.last_object()
+    }
     pub fn can_undo(&self) -> bool {
         self.document.can_undo()
     }
@@ -284,6 +295,13 @@ impl Canvas {
     }
     /// One history step. An empty or unchanged selection never interrupts writing.
     pub fn recolor(&mut self, ids: &[StrokeId], rgb: [u8; 3]) -> bool {
+        if self
+            .groups(self.target)
+            .is_some_and(|groups| !groups.is_empty())
+        {
+            let elements: Vec<_> = ids.iter().copied().map(Element::Ink).collect();
+            return self.edit_elements(self.target, &elements, ElementEdit::Recolor(rgb));
+        }
         if !self.document.recolor(self.target, ids, rgb) {
             return false;
         }

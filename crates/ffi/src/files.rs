@@ -9,6 +9,7 @@ use stonenote_core::storage::{
     recovery::{self, Batch, Journal},
 };
 use stonenote_ink::{Geometry, Pressure};
+use stonenote_session::StagedDocument;
 
 // No session or renderer required. As for other output() calls, the host
 // supplies three separate 2048-code-unit UTF-16 buffers.
@@ -23,6 +24,63 @@ extern "C" fn sn_document_format(name: *mut u16, extension: *mut u16, mime: *mut
 fn path(data: *const u16, len: usize) -> PathBuf {
     // The caller pins a UTF-16 path for the duration of the worker call.
     OsString::from_wide(unsafe { std::slice::from_raw_parts(data, len) }).into()
+}
+
+// Only the detached original and oriented dimensions cross from the worker.
+use stonenote_core::media::Import;
+use stonenote_session::media::Insertion;
+
+#[unsafe(no_mangle)]
+extern "C" fn sn_media_read(
+    data: *const u16,
+    len: usize,
+    pages: &mut u32,
+    out: *mut u16,
+) -> *mut Import {
+    guard(out, ptr::null_mut(), || {
+        let file = stonenote_media::read_import(&path(data, len))?;
+        *pages = file.pdf_pages();
+        Ok(Box::into_raw(Box::new(file)))
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sn_media_insert(
+    s: &mut Session,
+    file: &Import,
+    layout: u64,
+    page: u32,
+    mode: i32,
+    data: *const u16,
+    len: usize,
+    out: *mut u16,
+) -> i32 {
+    guard(out, -1, || {
+        // The host pins this UTF-16 page range for the call.
+        let pages = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(data, len) });
+        let request = Insertion {
+            layout,
+            page: page as usize,
+            pages: &pages,
+            after: match mode {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err("插入方式无效。".into()),
+            },
+        };
+        let extent = [s.area[2], s.area[3]].map(|n| n as f64 / s.dpi);
+        s.edit.import_media(file, request, super::now(), extent)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn sn_media_release(file: *mut Import) {
+    if !file.is_null() {
+        // Exactly one release by the owner of a successful sn_media_read.
+        drop(unsafe { Box::from_raw(file) });
+    }
 }
 
 #[repr(C)]
@@ -77,18 +135,23 @@ extern "C" fn sn_finish_save(s: *mut Session, paged: i32, snapshot: *mut Snapsho
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn sn_read(data: *const u16, len: usize, paged: &mut i32, out: *mut u16) -> *mut Canvas {
+extern "C" fn sn_read(
+    data: *const u16,
+    len: usize,
+    paged: &mut i32,
+    out: *mut u16,
+) -> *mut StagedDocument {
     guard(out, ptr::null_mut(), || {
         let c = Canvas::load(&path(data, len)).map_err(|e| e.to_string())?;
         *paged = i32::from(c.layout().is_paged());
-        Ok(Box::into_raw(Box::new(c)))
+        Ok(Box::into_raw(Box::new(StagedDocument::new(c))))
     })
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn sn_install(s: &mut Session, incoming: &mut Canvas, out: *mut u16) -> i32 {
+extern "C" fn sn_install(s: &mut Session, incoming: &mut StagedDocument, out: *mut u16) -> i32 {
     guard(out, -1, || {
-        s.edit.install(incoming)?;
+        incoming.install(&mut s.edit)?;
         s.stats.pressure = Default::default();
         Ok(0)
     })
@@ -96,7 +159,7 @@ extern "C" fn sn_install(s: &mut Session, incoming: &mut Canvas, out: *mut u16) 
 
 // After installation this handle holds the displaced canvas or a blank one.
 #[unsafe(no_mangle)]
-extern "C" fn sn_release_file(c: *mut Canvas) {
+extern "C" fn sn_release_file(c: *mut StagedDocument) {
     if !c.is_null() {
         drop(unsafe { Box::from_raw(c) });
     }
@@ -143,6 +206,21 @@ extern "C" fn sn_log_write(
     })
 }
 
+// The host holds the instance lease throughout this worker call.
+#[unsafe(no_mangle)]
+extern "C" fn sn_log_cleanup(data: *const u16, len: usize, retire: i32, out: *mut u16) -> i32 {
+    guard(out, -1, || {
+        let log = path(data, len);
+        if retire != 0 {
+            recovery::retire(&log)
+        } else {
+            recovery::cleanup_orphans(&log)
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(0)
+    })
+}
+
 // A null job resets the cursor after its recovery file was retired.
 #[unsafe(no_mangle)]
 extern "C" fn sn_log_finish(s: *mut Session, paged: i32, job: *mut RecoveryJob) {
@@ -163,7 +241,7 @@ extern "C" fn sn_recover(
     paged: i32,
     torn: &mut i32,
     out: *mut u16,
-) -> *mut Canvas {
+) -> *mut StagedDocument {
     guard(out, ptr::null_mut(), || {
         let recovered = recovery::load(&path(data, len)).map_err(|e| e.to_string())?;
         let c = recovered.canvas;
@@ -171,6 +249,6 @@ extern "C" fn sn_recover(
             return Err("恢复文件与文档类型不匹配。".into());
         }
         *torn = i32::from(recovered.incomplete_tail);
-        Ok(Box::into_raw(Box::new(c)))
+        Ok(Box::into_raw(Box::new(StagedDocument::new(c))))
     })
 }

@@ -9,7 +9,7 @@ class DocumentFormatTest {
         assertEquals("StoneNote", DocumentFormat.name)
         assertEquals("stonenote", DocumentFormat.extension)
         assertEquals("application/vnd.stonenote", DocumentFormat.mimeType)
-        assertEquals(1L, DocumentFormat.version)
+        assertEquals(3L, DocumentFormat.version)
         assertEquals("图.1.stonenote", noteFileName.suggested("图.1.STONENOTE.bin"))
         assertEquals("StoneNote.stonenote", noteFileName.suggested(".bin"))
     }

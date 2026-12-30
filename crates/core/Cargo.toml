@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 stonenote-ink.workspace = true
 crc32fast = "1.5"
+sha2 = { version = "0.10.9", default-features = false }

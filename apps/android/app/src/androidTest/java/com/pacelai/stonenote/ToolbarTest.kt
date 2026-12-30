@@ -1,5 +1,9 @@
 package com.pacelai.stonenote
 
+import android.view.MotionEvent
+import android.view.SurfaceView
+import androidx.core.view.allViews
+import com.pacelai.stonenote.runtime.Edit
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -13,6 +17,106 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ToolbarTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun floatingSelectionEditsInkAndRetainsPreset() {
+        compose.waitUntil(15_000) { compose.activity.editor.status == null && compose.activity.hasWindowFocus() }
+        val model = compose.activity.editor
+        val preset = model.current
+        fun drag(x: Int, y: Int, u: Int, v: Int, finger: Boolean = false) = compose.runOnIdle {
+            val activity = compose.activity
+            val tool = if (finger) MotionEvent.TOOL_TYPE_FINGER else MotionEvent.TOOL_TYPE_STYLUS
+            with(CanvasTest.Pen(activity, activity.window.decorView.allViews.filterIsInstance<SurfaceView>().single())) {
+                send(MotionEvent.ACTION_DOWN, x, y, tool = tool)
+                send(MotionEvent.ACTION_MOVE, u, v, tool = tool)
+                send(MotionEvent.ACTION_UP, u, v, 0f, tool = tool)
+            }
+        }
+        fun click(label: String) = compose.onNodeWithText(label).performScrollTo().performClick()
+        drag(30, 45, 65, 45)
+        drag(30, 65, 65, 65)
+        compose.runOnIdle { model.renderer.perform(Edit.Rectangle) }
+        compose.waitUntil(4_000) { model.history.shape == 1 }
+        drag(20, 35, 75, 75)
+        compose.waitUntil(4_000) { model.history.box?.canGroup == true }
+        val original = model.history.box!!
+        click("组合")
+        compose.waitUntil(4_000) { model.history.box?.canUngroup == true }
+        drag(50, 55, 60, 55, finger = true)
+        compose.waitUntil(4_000) { (model.history.box?.left ?: 0.0) > original.left + 10 }
+        click("选项")
+        click("旋转吸附")
+        compose.waitUntil(4_000) { model.history.box?.snap == false }
+        click("转 90°")
+        compose.waitUntil(4_000) { kotlin.math.abs((model.history.box?.angle ?: 0.0) - 90) < 0.01 }
+        click("粗细")
+        click("指定笔宽")
+        click("应用粗细")
+        click("颜色")
+        compose.onNodeWithContentDescription("选区色号 c43a3a").performClick()
+        click("颜色")
+        compose.onNode(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(100f, 0f..100f))).performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(50f) }
+        click("应用不透明度")
+        click("解组")
+        compose.waitUntil(4_000) { model.history.box?.canGroup == true }
+        assertEquals(preset, model.current)
+        click("删除")
+        compose.waitUntil(4_000) { model.history.box == null }
+        compose.onNodeWithContentDescription("撤销").performClick()
+        compose.waitUntil(4_000) { model.history.canRedo }
+    }
+
+    @Test fun selectionOptionsReachSharedSessionAndKeepAtLeastOneFilter() {
+        compose.waitUntil(15_000) { compose.activity.editor.status == null }
+        val model = compose.activity.editor
+        fun choose(label: String) {
+            compose.onNodeWithContentDescription("选择方式").performClick()
+            compose.onNodeWithText(label).performScrollTo().performClick()
+        }
+        choose("矩形套索")
+        compose.waitUntil(4_000) { model.history.selecting && model.history.shape == 1 }
+        choose("添加选择")
+        compose.waitUntil(4_000) { model.history.operation == 1 }
+        choose("自由套索")
+        compose.waitUntil(4_000) { model.history.shape == 2 }
+        choose("图片")
+        compose.waitUntil(4_000) { model.history.types == 5 }
+        choose("PDF 对象")
+        compose.waitUntil(4_000) { model.history.types == 1 }
+        compose.onNodeWithContentDescription("选择方式").performClick()
+        compose.onNodeWithText("笔迹").assertIsNotEnabled()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithContentDescription("压感笔").performClick()
+        compose.waitUntil(4_000) { !model.history.selecting }
+        assertFalse(model.history.canUndo)
+    }
+
+    @Test fun pdfPrivacyPageValidationAndObjectMenu() {
+        org.junit.Assume.assumeTrue(androidx.test.platform.app.InstrumentationRegistry
+            .getArguments().getString("media") == "true")
+        compose.waitUntil(15_000) { compose.activity.editor.status == null }
+        val model = compose.activity.editor
+        compose.runOnIdle {
+            val file = java.io.File(compose.activity.filesDir, "sample.pdf")
+            model.files.readMedia(android.net.Uri.fromFile(file), model.pages)
+        }
+        compose.waitUntil(5_000) { model.files.importing != null && !model.files.busy }
+        compose.onNodeWithText("笔记会保存整份原始 PDF。分享笔记时，对方也能获取未显示的页面。").assertIsDisplayed()
+        fun click(name: String) = compose.onNodeWithText(name).performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("1,2")
+        click("插入")
+        compose.waitUntil(4_000) { model.files.error != null }
+        assertFalse(model.history.canUndo)
+        click("知道了")
+        compose.onNode(hasSetTextAction()).performTextReplacement("2")
+        click("插入")
+        compose.waitUntil(4_000) { model.history.selected }
+        click("对象")
+        click("删除对象")
+        compose.waitUntil(4_000) { !model.history.selected }
+        compose.onNodeWithContentDescription("压感笔").performClick()
+        compose.waitUntil(4_000) { !model.history.selecting }
+    }
 
     @Test fun pageNumbersAndCustomDimensionsAreCheckedBeforeCommit() {
         compose.waitUntil(15_000) { compose.activity.editor.status == null }

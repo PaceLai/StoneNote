@@ -43,6 +43,9 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
         private set
     val renderer = PenRenderer(::updateStatus, { pages = it }) { history = it }
     internal val files = DocumentController(app, renderer.documents)
+    init {
+        renderer.mediaWarning = { files.message = "部分图片或 PDF 未能完整显示。请检查文件或缩小视图。" }
+    }
     private val presets = listOf(
         InkPreset(InkTool.Pen, 0xFF171C24.toInt(), 12.6),
         InkPreset(InkTool.Highlighter, 0x80FFE34D.toInt(), 18.0),

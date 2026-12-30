@@ -12,7 +12,7 @@ public sealed partial class MainWindow
 {
     private PageInfo page;
     private bool deleteArmed;
-    private const string ResizeHint = "缩小纸张只隐藏超出边界的笔迹。扩大后可重新看到，笔迹位置和大小保持不变。";
+    private const string ResizeHint = "缩小纸张会隐藏越界部分。扩大后可重新看到，笔迹和对象的位置、大小保持不变。";
 
     private void RefreshPageInfo()
     {

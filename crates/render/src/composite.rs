@@ -16,10 +16,14 @@ pub(super) struct Composite {
 /// document length. The last atlas page doubles as the live pen mask.
 pub(super) struct Layers {
     pub size: [u32; 2],
-    pub mask: TextureView,
+    pub mask: Mask,
+    pub scratch: Option<Mask>,
     pub history: TextureView,
-    masks: [BindGroup; 2],
     background: BindGroup,
+}
+pub(super) struct Mask {
+    pub view: TextureView,
+    masks: [BindGroup; 2],
 }
 
 impl Composite {
@@ -82,7 +86,7 @@ impl Composite {
             Some(VertexBufferLayout {
                 array_stride: CAMERA_ROW,
                 step_mode: VertexStepMode::Vertex,
-                attributes: &vertex_attr_array![2=>Float32x2,3=>Float32,4=>Float32x2,5=>Float32x2],
+                attributes: &vertex_attr_array![2=>Float32x2,3=>Float32,4=>Float32x2,5=>Float32x2,7=>Float32x2],
             }),
         ];
         let max = BlendState {
@@ -116,51 +120,55 @@ impl Composite {
     }
 
     pub fn layers(&self, d: &Device, size: [u32; 2]) -> Layers {
-        let texture = |label, format| {
-            d.create_texture(&TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&Default::default())
-        };
-        let bind = |p: &RenderPipeline, view: &TextureView| {
-            d.create_bind_group(&BindGroupDescriptor {
-                label: None,
-                layout: &p.get_bind_group_layout(0),
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(view),
-                }],
-            })
-        };
-        let mask = texture("Stroke masks", MASK);
-        let history = texture("Completed strokes", self.format);
-        let masks = self.ink.each_ref().map(|p| bind(p, &mask));
-        let background = bind(&self.restore, &history);
+        let history = Self::texture(d, size, "Completed strokes", self.format);
+        let background = Self::bind(d, &self.restore, &history);
         Layers {
             size,
-            mask,
+            mask: self.mask(d, size),
+            scratch: None,
             history,
-            masks,
             background,
         }
     }
 
-    pub fn paper(&self, pass: &mut RenderPass<'_>, sheets: &[crate::plan::Sheet]) {
+    fn texture(d: &Device, size: [u32; 2], label: &str, format: TextureFormat) -> TextureView {
+        d.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default())
+    }
+    fn bind(d: &Device, p: &RenderPipeline, view: &TextureView) -> BindGroup {
+        d.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &p.get_bind_group_layout(0),
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(view),
+            }],
+        })
+    }
+
+    pub fn mask(&self, d: &Device, size: [u32; 2]) -> Mask {
+        let view = Self::texture(d, size, "Stroke masks", MASK);
+        let masks = self.ink.each_ref().map(|p| Self::bind(d, p, &view));
+        Mask { view, masks }
+    }
+
+    pub fn paper(&self, pass: &mut RenderPass<'_>, clips: impl Iterator<Item = crate::plan::Rect>) {
         pass.set_pipeline(&self.paper);
-        for sheet in sheets {
-            let [l, t, r, b] = sheet.clip;
+        for [l, t, r, b] in clips {
             pass.set_scissor_rect(l, t, r - l, b - t);
             pass.draw(0..3, 0..1);
         }
@@ -175,7 +183,7 @@ impl Composite {
     pub fn paint(
         &self,
         pass: &mut RenderPass<'_>,
-        layers: &Layers,
+        mask: &Mask,
         mode: BlendMode,
         range: std::ops::Range<u32>,
     ) {
@@ -184,7 +192,7 @@ impl Composite {
             BlendMode::Multiply => 1,
         };
         pass.set_pipeline(&self.ink[i]);
-        pass.set_bind_group(0, &layers.masks[i], &[]);
+        pass.set_bind_group(0, &mask.masks[i], &[]);
         pass.draw(0..6, range);
     }
 }

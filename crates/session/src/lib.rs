@@ -3,7 +3,9 @@
 //! A surface may be replaced without replacing the session.
 mod documents;
 mod input;
+pub mod media;
 use documents::Document;
+pub use documents::StagedDocument;
 pub use input::{
     InputMode, PenBindings, PenButtons, Phase, Pointer, PointerSample, PointerTool, Tilt,
 };
@@ -35,6 +37,8 @@ pub struct Session {
     last_eraser: Tool,
     input_mode: InputMode,
     redraw: bool,
+    selection: media::Selection,
+    preview: Option<media::Preview>,
 }
 
 impl Session {
@@ -56,6 +60,8 @@ impl Session {
             last_eraser: Tool::StrokeEraser { diameter_dip: 20 },
             input_mode,
             redraw: true,
+            selection: Default::default(),
+            preview: None,
         }
     }
 
@@ -64,7 +70,7 @@ impl Session {
     }
 
     pub fn cursor(&self) -> Option<Point> {
-        self.cursor
+        self.cursor.filter(|_| self.show_cursor())
     }
 
     pub fn needs_redraw(&self) -> bool {
@@ -82,7 +88,8 @@ impl Session {
     }
 
     pub fn hover(&mut self, pos: Option<Point>) {
-        self.redraw |= self.cursor != pos && self.canvas().effective_tool() != Tool::Pen;
+        self.redraw |=
+            self.cursor != pos && self.canvas().effective_tool() != Tool::Pen && self.show_cursor();
         self.cursor = pos;
     }
 
@@ -101,25 +108,31 @@ impl Session {
         pressure: Option<f64>,
         pan: bool,
     ) -> Option<StrokeId> {
+        if self.preview.is_some() {
+            self.cancel_preview();
+        }
         self.point_at(pos, !pan);
         self.redraw = true;
         self.current.canvas.contact(id, time, pos, pressure, pan)
     }
 
     pub fn cancel(&mut self) {
+        self.cancel_preview();
+        self.hover(None);
         self.active_pointer = None;
         self.clear_override();
-        self.hover(None);
         self.current.canvas.cancel();
     }
 
     pub fn zoom(&mut self, time: u64, anchor: Point, level: f64) {
+        self.cancel_preview();
         self.anchor = Some(anchor);
         self.current.canvas.zoom(time, anchor, level);
         self.redraw = true;
     }
 
     pub fn zoom_at_pointer(&mut self, time: u64, fallback: Point, level: f64) {
+        self.cancel_preview();
         self.current
             .canvas
             .zoom(time, self.anchor.unwrap_or(fallback), level);
@@ -134,9 +147,11 @@ impl Session {
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
+        self.set_selecting(false);
         self.set_eraser_preset(tool);
         let old = self.canvas().tool();
         if old != tool {
+            self.cancel_preview();
             if old == Tool::Pen || tool == Tool::Pen {
                 self.cursor = None;
             }
@@ -164,6 +179,7 @@ impl Session {
     /// replay. Switching documents instead restores the destination's own view.
     pub fn command(&mut self, command: Command, time: u64, extent: Point) -> bool {
         use Command::*;
+        self.deselect();
         let c = &mut self.current.canvas;
         let layout = c.layout().id();
         let changed = match command {

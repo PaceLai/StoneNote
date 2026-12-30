@@ -34,6 +34,11 @@ internal fun FileMenu(model: CanvasModel) {
     val target = files.bound(paged)
     val enabled = model.status == null && !files.busy && files.replacing == null
     var recovery by remember { mutableStateOf(false) }
+    val media = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val targetPage = files.pickingMedia
+        files.pickingMedia = null
+        if (uri != null && targetPage != null) files.readMedia(uri, targetPage)
+    }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) files.open(uri)
     }
@@ -65,6 +70,21 @@ internal fun FileMenu(model: CanvasModel) {
             try { open.launch(arrayOf("*/*")) }
             catch (e: Exception) { files.error = "无法启动系统文件选择器。" }
         })
+        DropdownMenuItem(text = {
+            Column {
+                Text("插入图片或 PDF…")
+                Text("仅选择可信的 PNG、JPEG 或 PDF 文件", fontSize = 12.sp, color = Muted)
+            }
+        },
+            enabled = enabled && model.pages.layout != 0L, onClick = {
+                close()
+                files.pickingMedia = model.pages
+                try { media.launch(arrayOf("image/png", "image/jpeg", "application/pdf")) }
+                catch (e: Exception) {
+                    files.pickingMedia = null
+                    files.error = "无法启动系统文件选择器。"
+                }
+            })
         DropdownMenuItem(text = { Text("保存") }, enabled = enabled, onClick = {
             close()
             if (target == null) saveAs(paged) else files.save(paged, target.uri)
@@ -84,6 +104,7 @@ internal fun FileMenu(model: CanvasModel) {
             Text("恢复 ${files.available.size}", color = Accent, fontSize = 13.sp)
         }
     }
+    files.importing?.let { MediaDialog(model, it) }
     if (recovery) RecoveryDialog(files) { recovery = false }
     files.replacing?.let { kind ->
         val previous = files.bound(kind)

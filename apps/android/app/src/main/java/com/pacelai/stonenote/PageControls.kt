@@ -96,7 +96,7 @@ internal fun PageControls(model: CanvasModel, modifier: Modifier) {
         Prompt.Delete -> AlertDialog(
             onDismissRequest = dismiss,
             title = { Text("删除第 ${page.number} 页？") },
-            text = { Text("本页和其中的笔迹会一起删除。可以撤销此操作。") },
+            text = { Text("本页、背景、自由对象和笔迹会一起删除。可以撤销此操作。") },
             confirmButton = {
                 TextButton({ run(PageAction.Delete); dismiss() }) {
                     Text("删除", color = Color(0xFFAF362E))
@@ -170,7 +170,7 @@ private fun PaperDialog(page: PageInfo, dismiss: () -> Unit, submit: (PageAction
                         isError = h == null, label = { Text("高 (mm)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                 }
-                Text(if (valid) "改变纸边会隐藏越界部分。笔迹位置、大小和方向保持不变。"
+                Text(if (valid) "改变纸边会隐藏越界部分。笔迹和对象的位置、大小和方向保持不变。"
                     else "宽和高需在 1 到 10000 毫米之间。",
                     Modifier.padding(vertical = 12.dp), color = if (valid) Muted else MaterialTheme.colorScheme.error)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

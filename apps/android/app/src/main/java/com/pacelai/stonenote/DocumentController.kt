@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.pacelai.stonenote.runtime.NativeDocuments
+import com.pacelai.stonenote.runtime.PageInfo
 import java.io.File
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,42 @@ internal class DocumentController(app: Application, native: NativeDocuments) {
     var replacing by mutableStateOf<Boolean?>(null)
         private set
     var savingAs: Boolean? = null
+    var pickingMedia: PageInfo? = null
+    data class Import(val target: PageInfo, val pdfPages: Int)
+    var importing by mutableStateOf<Import?>(null)
+        private set
+    // Only the serial document worker owns and releases the native token.
+    private var staged: NativeDocuments.Media? = null
+
+    fun readMedia(uri: Uri, target: PageInfo) = submit {
+        val file = store.readMedia(uri)
+        staged?.close()
+        staged = file
+        post { importing = Import(target, file.pdfPages) }
+    }
+
+    fun cancelMedia() {
+        if (busy) return
+        importing = null
+        worker.execute {
+            staged?.close()
+            staged = null
+        }
+    }
+
+    fun insertMedia(page: Int, mode: Int, pages: String) {
+        val request = importing ?: return
+        submit {
+            val file = checkNotNull(staged)
+            file.insert(request.target.layout, page, mode, pages)
+            file.close()
+            staged = null
+            post {
+                importing = null
+                if (mode == 0) message = "已选中对象，拖动可移动，拉动角点可缩放。"
+            }
+        }
+    }
     fun bound(paged: Boolean) = bindings[paged]
 
     private data class Pending(val incoming: NativeDocuments.Incoming,
@@ -179,6 +216,7 @@ internal class DocumentController(app: Application, native: NativeDocuments) {
         periodic.cancel(false)
         worker.execute {
             try {
+                staged?.close()
                 pending?.incoming?.close()
                 checkpoint()
             } finally {

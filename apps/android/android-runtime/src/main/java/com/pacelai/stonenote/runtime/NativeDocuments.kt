@@ -27,10 +27,45 @@ class NativeDocuments internal constructor(
         return this
     }
 
-    private fun transfer(file: File, write: Boolean, arg: Int): Int {
+    private fun pathBuffer(file: File): ByteBuffer {
         val path = file.absolutePath.toByteArray()
-        val buffer = ByteBuffer.allocateDirect(path.size).apply { put(path) }
-        return NativeInk.transferFile(write, arg, buffer, path.size).checked()
+        return ByteBuffer.allocateDirect(path.size).apply { put(path) }
+    }
+
+    private fun transfer(file: File, write: Boolean, arg: Int): Int {
+        val buffer = pathBuffer(file)
+        return NativeInk.transferFile(write, arg, buffer, buffer.capacity()).checked()
+    }
+
+    fun cleanupLog(file: File, retire: Boolean) {
+        val buffer = pathBuffer(file)
+        NativeInk.cleanupLog(buffer, buffer.capacity(), retire).checked()
+    }
+
+    /** A staged original survives dialog edits and surface recreation. */
+    inner class Media internal constructor(private val key: Int, val pdfPages: Int) : Closeable {
+        fun insert(layout: Long, page: Int, mode: Int, pages: String) {
+            val bytes = pages.toByteArray()
+            require(bytes.size in 1..4096) { "请输入有效页码。" }
+            val buffer = ByteBuffer.allocateDirect(bytes.size).apply { put(bytes) }
+            session {
+                NativeInk.insertMedia(key, layout, page, mode, buffer, bytes.size,
+                    android.os.SystemClock.uptimeNanos()).checked()
+                changed(true)
+            }
+        }
+
+        override fun close() { NativeInk.releaseFile(key) }
+    }
+
+    fun readMedia(source: File): Media {
+        val key = transfer(source, false, -2)
+        try {
+            return Media(key, NativeInk.fileKind(key).checked())
+        } catch (e: Exception) {
+            NativeInk.releaseFile(key)
+            throw e
+        }
     }
 
     fun modified(paged: Boolean): Boolean = session {

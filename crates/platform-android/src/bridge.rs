@@ -4,7 +4,10 @@
 use std::{
     cell::RefCell,
     ffi::{CString, c_void},
+    fs::File,
+    io::Write,
     num::NonZeroU64,
+    os::fd::{FromRawFd, IntoRawFd},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
 };
@@ -19,6 +22,7 @@ use wgpu::{
 
 type Ptr = *mut c_void;
 unsafe extern "C" {
+    fn sn_event_fd() -> i32;
     fn ANativeWindow_fromSurface(env: Ptr, surface: Ptr) -> Ptr;
     fn ANativeWindow_release(window: Ptr);
     fn sn_buffer(env: Ptr, buffer: Ptr, required: i64) -> Ptr;
@@ -128,11 +132,18 @@ impl Renderer {
             CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(0),
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                self.scene.clear();
                 self.surface.configure(&self.device, &self.config);
                 return Ok(0);
             }
             error => return Err(format!("Surface unavailable: {error:?}")),
         };
+        self.scene.set_interaction(
+            session.preview().map(|p| (p.id, p.placement)),
+            session.handle_frame(),
+        );
+        self.scene.set_element_preview(session.element_preview());
+        self.scene.set_selection_lines(session.selection_lines());
         self.scene.render(
             session.canvas(),
             Target {
@@ -144,8 +155,16 @@ impl Renderer {
             },
         );
         self.queue.present(frame);
+        if session.selecting() {
+            session.displayed_objects(self.scene.displayed_objects());
+        }
         session.presented();
-        Ok(1)
+        // See NativeInk.draw. Pixel upload budget is 1 MiB per frame.
+        let m = self.scene.media_status();
+        Ok(1 | (i32::from(m.needs_frame) << 1)
+            | (i32::from(m.waiting) << 2)
+            | (i32::from(m.failed != 0 || m.limited) << 3)
+            | ((m.uploaded as i32) << 4))
     }
 }
 
@@ -193,11 +212,27 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_open(
             NonNull::new(unsafe { ANativeWindow_fromSurface(env, surface) })
                 .ok_or("No Android surface")?,
         );
-        let (renderer, info) = Renderer::new(window, w as u32, h as u32, dpi)?;
+        let (mut renderer, info) = Renderer::new(window, w as u32, h as u32, dpi)?;
+        let fd = unsafe { sn_event_fd() };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // SAFETY: sn_event_fd returns a fresh descriptor on success. The
+        // worker owns its writer even after the surface has been torn down.
+        let writer = unsafe { File::from_raw_fd(fd) };
+        let reader = writer.try_clone().map_err(|e| e.to_string())?;
+        renderer
+            .scene
+            .enable_media(move || {
+                // EAGAIN means a wake is already pending. No JNI or session
+                // pointers on this thread, and no blocking during shutdown.
+                let _ = (&writer).write_all(&1u64.to_ne_bytes());
+            })
+            .map_err(|e| e.to_string())?;
         INFO.set(info);
         SESSION.with_borrow_mut(Session::request_redraw);
         STATE.set(Some(renderer));
-        Ok(1)
+        Ok(reader.into_raw_fd())
     })
 }
 
@@ -327,9 +362,42 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_edit(
             }
             7 => session.set_input_mode(InputMode::PenOnly),
             8 => session.set_input_mode(InputMode::PenAndFinger),
+            30 => session.set_selecting(true),
+            35..=44 => session.selection_command(op),
+            45..=52 => {
+                session.edit_command(op, width);
+            }
+            31..=34 => {
+                use stonenote_session::media::ObjectAction;
+                session.object_action(match op {
+                    31 => ObjectAction::Raise,
+                    32 => ObjectAction::Lower,
+                    33 => ObjectAction::Rotate,
+                    _ => ObjectAction::Delete,
+                });
+            }
             _ => return Err("Invalid editor command".into()),
         }
         Ok(i32::from(session.needs_redraw()))
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_editInfo(
+    env: Ptr,
+    _: Ptr,
+    buffer: Ptr,
+) -> i32 {
+    renderer(|_, session| {
+        let info = session.edit_info();
+        let n = std::mem::size_of_val(&info);
+        let ptr = unsafe { sn_buffer(env, buffer, n as i64) };
+        if ptr.is_null() {
+            return Err("Invalid edit info buffer".into());
+        }
+        // SAFETY: Direct buffer has sufficient capacity, owned by the drawing thread.
+        unsafe { std::ptr::copy_nonoverlapping(info.as_ptr().cast::<u8>(), ptr.cast::<u8>(), n) };
+        Ok(1)
     })
 }
 
@@ -381,7 +449,10 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_history(_: Ptr, 
         SESSION.with_borrow(|s| {
             Ok(i32::from(s.canvas().can_undo())
                 | (i32::from(s.canvas().can_redo()) << 1)
-                | (crate::files::modified(s) << 2))
+                | (crate::files::modified(s) << 2)
+                | (s.selection_flags() << 9)
+                | (i32::from(s.selecting()) << 4)
+                | (i32::from(s.selected_object().is_some()) << 5))
         })
     })
 }
@@ -470,6 +541,41 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_transferFile(
     buffer: Ptr,
     length: i32,
 ) -> i32 {
+    with_file_path(env, buffer, length, |path| {
+        if writing != 0 {
+            crate::files::write(arg, path)
+        } else {
+            crate::files::read(path, arg)
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_cleanupLog(
+    env: Ptr,
+    _: Ptr,
+    buffer: Ptr,
+    length: i32,
+    retire: u8,
+) -> i32 {
+    use stonenote_core::storage::recovery;
+    with_file_path(env, buffer, length, |path| {
+        if retire != 0 {
+            recovery::retire(path)
+        } else {
+            recovery::cleanup_orphans(path)
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(0)
+    })
+}
+
+fn with_file_path(
+    env: Ptr,
+    buffer: Ptr,
+    length: i32,
+    action: impl FnOnce(&std::path::Path) -> Result<i32, String>,
+) -> i32 {
     guard(|| {
         if !(1..=4096).contains(&length) {
             return Err("无效的临时文件路径。".into());
@@ -481,11 +587,47 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_transferFile(
         // SAFETY: the I/O thread owns this UTF-8 buffer throughout the call.
         let bytes = unsafe { std::slice::from_raw_parts(p.cast::<u8>(), length as usize) };
         let path = std::path::Path::new(std::str::from_utf8(bytes).map_err(|e| e.to_string())?);
-        if writing != 0 {
-            crate::files::write(arg, path)
-        } else {
-            crate::files::read(path, arg)
+        action(path)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_insertMedia(
+    env: Ptr,
+    _: Ptr,
+    key: i32,
+    layout: i64,
+    page: i32,
+    mode: i32,
+    buffer: Ptr,
+    length: i32,
+    time: i64,
+) -> i32 {
+    renderer(|r, session| {
+        if !(1..=4096).contains(&length) {
+            return Err("请输入有效的页码。".into());
         }
+        let ptr = unsafe { sn_buffer(env, buffer, i64::from(length)) };
+        if ptr.is_null() {
+            return Err("无效的页码缓冲区。".into());
+        }
+        // SAFETY: the I/O task retains this direct buffer until the call returns.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), length as usize) };
+        let pages = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+        let file = crate::files::media(key)?;
+        let request = stonenote_session::media::Insertion {
+            layout: layout as u64,
+            page: page as usize,
+            pages,
+            after: match mode {
+                0 => None,
+                1 => Some(false),
+                2 => Some(true),
+                _ => return Err("插入方式无效。".into()),
+            },
+        };
+        session.import_media(&file, request, time as u64, r.extent())?;
+        Ok(1)
     })
 }
 

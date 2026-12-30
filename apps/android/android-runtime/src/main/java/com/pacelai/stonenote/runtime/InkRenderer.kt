@@ -3,7 +3,10 @@ package com.pacelai.stonenote.runtime
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.system.Os
 import android.view.Choreographer
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -33,6 +36,13 @@ open class InkRenderer(private val changed: () -> Unit) :
     // main looper has already requested a replacement.
     private var active = 0L
     private var retries = 0
+    private var signal: ParcelFileDescriptor? = null
+
+    /** Optional diagnostics on the drawing looper. No sample allocation when disabled. */
+    data class Frame(val begin: Long, val submit: Long, val uploaded: Int,
+                     val pendingMedia: Boolean, val incomplete: Boolean)
+    @Volatile var observeFrame: ((Frame) -> Unit)? = null
+
     protected var open = false
         private set
     protected var pending = false
@@ -68,9 +78,28 @@ open class InkRenderer(private val changed: () -> Unit) :
             release()
             active = id
             if (width <= 0 || height <= 0) return@post
-            open = NativeInk.open(surface, width, height, density) > 0
+            val fd = NativeInk.open(surface, width, height, density)
+            if (fd < 0) return@post fail(NativeInk.info())
+            open = true
+            val token = ParcelFileDescriptor.adoptFd(fd)
+            signal = token
+            val counter = ByteArray(8)
+            // Only this looper reads the counter. Multiple completions before
+            // one vsync need a single frame. A new surface has a different fd.
+            Looper.myQueue().addOnFileDescriptorEventListener(token.fileDescriptor, EVENT_INPUT) { file, events ->
+                if (signal !== token || active != id || !open) return@addOnFileDescriptorEventListener 0
+                val ok = events and EVENT_INPUT != 0 && runCatching {
+                    Os.read(file, counter, 0, counter.size) == counter.size
+                }.getOrDefault(false)
+                if (ok) {
+                    schedule()
+                    EVENT_INPUT
+                } else {
+                    fail("Media wake unavailable")
+                    0
+                }
+            }
             val info = NativeInk.info()
-            if (!open) return@post fail(info)
             android.util.Log.i("StoneNote", "$info · ${width}x$height")
             // Publish readiness only after a successful first present.
             draw(0L)
@@ -101,8 +130,15 @@ open class InkRenderer(private val changed: () -> Unit) :
     }
 
     private var firstFrame = true
+    var mediaWarning: (() -> Unit)? = null
+    private var incompleteMedia = false
 
     private fun release() {
+        signal?.let {
+            signal = null
+            Looper.myQueue().removeOnFileDescriptorEventListener(it.fileDescriptor)
+            it.close()
+        }
         if (pending) frames.removeFrameCallback(this)
         pending = false
         retries = 0
@@ -142,9 +178,21 @@ open class InkRenderer(private val changed: () -> Unit) :
 
     private fun draw(vsync: Long) {
         val begin = SystemClock.uptimeNanos()
-        when (NativeInk.draw()) {
-            1 -> {
-                onPresented(vsync, begin, SystemClock.uptimeNanos())
+        val result = NativeInk.draw()
+        when {
+            result > 0 -> {
+                val submit = SystemClock.uptimeNanos()
+                val more = result and NativeInk.MORE_UPLOADS != 0
+                if (more) schedule()
+                val incomplete = result and NativeInk.INCOMPLETE != 0
+                if (incomplete && !incompleteMedia) {
+                    val id = active
+                    ui.post { if (generation == id) mediaWarning?.invoke() }
+                }
+                incompleteMedia = incomplete
+                observeFrame?.invoke(Frame(begin, submit, result ushr 4,
+                    more || result and NativeInk.WAITING != 0, result and NativeInk.INCOMPLETE != 0))
+                onPresented(vsync, begin, submit)
                 retries = 0
                 if (firstFrame) {
                     firstFrame = false
@@ -159,7 +207,7 @@ open class InkRenderer(private val changed: () -> Unit) :
                     }
                 }
             }
-            0 -> {
+            result == 0 -> {
                 onSkipped()
                 if (++retries < 30) schedule() else fail("Surface 连续不可用")
             }

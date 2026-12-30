@@ -1,23 +1,36 @@
-//! Independent crash journal. The first frame is a complete native document.
+//! Independent crash journal. Media frames reference immutable private originals.
 //! Later frames describe committed results, never input events or undo commands.
 use super::*;
+use crate::media::{Resource, ResourceId};
 use std::{
     collections::HashMap,
     fs::OpenOptions,
     io::{Error, ErrorKind::InvalidData, Result},
 };
+use std::{collections::HashSet, path::PathBuf, sync::Weak};
 
-const MAGIC: &[u8; 8] = b"SNREC\x01\r\n";
+const MAGIC: &[u8; 8] = b"SNREC\x03\r\n";
 const BASE: u8 = 0;
 const APPEND: u8 = 1;
 const EDIT: u8 = 2;
 const COMPACT_BYTES: u64 = 8 * 1024 * 1024;
 const COMPACT_FRAMES: u32 = 256;
 const MAX_FRAME: usize = codec::LIMIT + COMPACT_BYTES as usize + 9;
-// Apart from color, only a still-growing stroke can change under the same ID.
-type Key = (StrokeId, [u8; 3], usize);
+// A stroke may keep its ID while changing geometry, width or color.
+#[derive(Clone, Copy, PartialEq)]
+struct Key {
+    id: StrokeId,
+    style: StrokeStyle,
+    transform: crate::Transform,
+    count: usize,
+}
 fn key(piece: &Piece) -> Key {
-    (piece.id, piece.style.rgb, piece.span.point_count())
+    Key {
+        id: piece.id,
+        style: piece.style,
+        transform: piece.transform,
+        count: piece.span.point_count(),
+    }
 }
 fn invalid() -> Error {
     Error::new(InvalidData, "恢复记录损坏或版本不支持。")
@@ -32,6 +45,8 @@ pub struct Journal {
     bytes: u64,
     base_bytes: u64,
     sequence: u32,
+    // Includes old frames even when their placements have since been deleted.
+    assets: HashSet<ResourceId>,
 }
 
 pub struct Batch {
@@ -71,17 +86,18 @@ impl Journal {
             let mut pieces = Vec::new();
             let mut patches = Vec::new();
             for (page, content) in c.document.contents_mut().iter_mut().enumerate() {
-                let n = content.strokes.len();
+                let n = content.ink.strokes.len();
                 let first = self.keys[page].len();
                 let mut prefix = 0;
                 if let Some((old_page, len)) = self.live
                     && old_page == page
-                    && content.strokes[first - 1].point_count() != len
+                    && content.ink.strokes[first - 1].point_count() != len
                 {
-                    let last = &content.strokes[first - 1];
+                    let last = &content.ink.strokes[first - 1];
                     let tail = &last.samples()[len..];
                     pieces.push(Piece {
                         id: last.id(),
+                        transform: last.transform(),
                         style: last.style(),
                         hz: last.ticks_per_second(),
                         raw: Arc::new(tail.to_vec()),
@@ -93,7 +109,7 @@ impl Journal {
                     continue;
                 }
                 patches.push([page, first, n - first + usize::from(prefix > 0), prefix]);
-                for (i, stroke) in content.strokes[first..].iter_mut().enumerate() {
+                for (i, stroke) in content.ink.strokes[first..].iter_mut().enumerate() {
                     pieces.push(Piece::capture(
                         stroke,
                         writing == Some(page) && first + i + 1 == n,
@@ -107,6 +123,8 @@ impl Journal {
                     view: c.view,
                     sizes: vec![],
                     pages: vec![pieces],
+                    media: vec![],
+                    groups: Default::default(),
                 },
                 Change::Append(patches),
             )
@@ -134,6 +152,7 @@ impl Batch {
     pub fn write(mut self, path: &Path) -> Result<Journal> {
         let j = &mut self.journal;
         let base = matches!(self.change, Change::Base);
+        let append = matches!(self.change, Change::Append(_));
         j.sequence = if base { 0 } else { j.sequence + 1 };
         // Frame = payload length, CRC(length + payload), sequence, kind,
         // patch byte count, patches, native document payload.
@@ -161,7 +180,7 @@ impl Batch {
                     let mut chunk = pieces.by_ref().take(count);
                     if prefix > 0 {
                         let tail = chunk.next().ok_or_else(invalid)?;
-                        j.keys[page][start - 1].2 += tail.span.point_count();
+                        j.keys[page][start - 1].count += tail.span.point_count();
                     }
                     j.keys[page].extend(chunk.map(key));
                 }
@@ -172,18 +191,23 @@ impl Batch {
                 let mut old = HashMap::new();
                 for (page, keys) in j.keys.iter().enumerate() {
                     for (i, &k) in keys.iter().enumerate() {
-                        old.insert(k, (page, i));
+                        old.insert(k.id, (k, page, i));
                     }
                 }
+                let prior = |k: &Key| {
+                    old.get(&k.id)
+                        .filter(|(prev, _, _)| prev == k)
+                        .map(|&(_, page, i)| (page, i))
+                };
                 j.keys.clear();
                 for (page, pieces) in self.image.pages.iter_mut().enumerate() {
                     let keys: Vec<_> = pieces.iter().map(key).collect();
                     let mut i = 0;
                     while i < keys.len() {
-                        if let Some(&(from, at)) = old.get(&keys[i]) {
+                        if let Some((from, at)) = prior(&keys[i]) {
                             let mut len = 1;
                             while i + len < keys.len()
-                                && old.get(&keys[i + len]) == Some(&(from, at + len))
+                                && prior(&keys[i + len]) == Some((from, at + len))
                             {
                                 len += 1;
                             }
@@ -193,7 +217,7 @@ impl Batch {
                             i += 1;
                         }
                     }
-                    pieces.retain(|p| !old.contains_key(&key(p)));
+                    pieces.retain(|p| prior(&key(p)).is_none());
                     j.keys.push(keys);
                 }
             }
@@ -201,7 +225,54 @@ impl Batch {
         let patch_size = u32::try_from(frame.len() - 17).map_err(|_| invalid())?;
         frame[13..17].copy_from_slice(&patch_size.to_le_bytes());
         // Keep the payload separate: a checkpoint may be hundreds of MiB.
-        let data = self.image.encode()?;
+        let dir = asset_dir(path);
+        let mut pending = PendingAssets::default();
+        let data = if append {
+            codec::encode(&self.image)?
+        } else {
+            // A fresh cursor may be rebasing a log from another process.
+            // In that case we cannot prove which missing blobs it references.
+            let known = j.bytes != 0
+                || match metadata(path)? {
+                    None => true,
+                    Some(m) if m.is_file() => false,
+                    Some(_) => return Err(invalid()),
+                };
+            if self.image.media.iter().any(|m| !m.is_empty()) {
+                fs::create_dir_all(&dir)?;
+                if !metadata(&dir)?.is_some_and(|m| m.is_dir()) {
+                    return Err(invalid());
+                }
+            }
+
+            let mut data = Vec::new();
+            container::encode(
+                &self.image,
+                &mut data,
+                Some(&mut |resource| {
+                    let dest = dir.join(name(resource.id()));
+                    // A fresh cursor may inherit files left by a previous process.
+                    // Validate before reusing them in a replacement checkpoint.
+                    let prior = metadata(&dest)?;
+                    if let Some(m) = &prior {
+                        if !m.is_file() {
+                            return Err(invalid());
+                        }
+                        if m.len() == resource.bytes().len() as u64
+                            && (!base || matches_original(&dest, resource)?)
+                        {
+                            return Ok(());
+                        }
+                    }
+                    replace(&dest, |f| container::write_bytes(f, resource.bytes()))?;
+                    if known && prior.is_none() && !j.assets.contains(&resource.id()) {
+                        pending.created.push(dest);
+                    }
+                    Ok(())
+                }),
+            )?;
+            data
+        };
         let bytes = frame.len() + data.len();
         let len = u32::try_from(bytes - 8).map_err(|_| invalid())?;
         if len as usize > MAX_FRAME {
@@ -219,19 +290,160 @@ impl Batch {
                 file.write_all(MAGIC)?;
                 write(file)
             })?;
+            pending.commit();
             j.bytes = (MAGIC.len() + bytes) as u64;
             j.base_bytes = j.bytes;
+            j.assets.clear();
         } else {
             let mut f = OpenOptions::new().append(true).open(path)?;
             if f.metadata()?.len() != j.bytes {
                 return Err(invalid());
             }
             write(&mut f)?;
+            // A complete frame can be readable even if sync_all fails.
+            pending.commit();
             f.sync_all()?;
             j.bytes += bytes as u64;
         }
+        j.assets.extend(
+            self.image
+                .media
+                .iter()
+                .flat_map(|m| m.all())
+                .map(|o| o.source().resource().id()),
+        );
+        if base {
+            // Only the new base is reachable now. A cleanup failure cannot
+            // undo a successful publication.
+            let _ = prune(&dir, &j.assets);
+        }
         Ok(self.journal)
     }
+}
+
+#[derive(Default)]
+struct PendingAssets {
+    created: Vec<PathBuf>,
+}
+impl PendingAssets {
+    fn commit(&mut self) {
+        self.created.clear();
+    }
+}
+impl Drop for PendingAssets {
+    fn drop(&mut self) {
+        for path in &self.created {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+fn asset_dir(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".assets");
+    PathBuf::from(name)
+}
+fn name(id: ResourceId) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn matches_original(path: &Path, resource: &Resource) -> Result<bool> {
+    let mut f = File::open(path)?;
+    let mut buf = [0; 64 * 1024];
+    for chunk in resource.bytes().chunks(buf.len()) {
+        f.read_exact(&mut buf[..chunk.len()])?;
+        if &buf[..chunk.len()] != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+// Only NotFound proves absence. Never follow a sidecar link or junction.
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 {
+                    // FILE_ATTRIBUTE_REPARSE_POINT
+                    return Err(invalid());
+                }
+            }
+            if m.is_symlink() {
+                return Err(invalid());
+            }
+            Ok(Some(m))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+/// Caller owns the exclusive instance lease or serial document worker.
+/// Even an unreadable or unsupported log protects its entire sidecar.
+pub fn cleanup_orphans(path: &Path) -> Result<()> {
+    if metadata(path)?.is_none() {
+        prune(&asset_dir(path), &HashSet::new())?;
+    }
+    Ok(())
+}
+
+/// Explicit retirement. Reset the editor's cursor even on failure: the log
+/// may have been removed before cleanup was interrupted.
+pub fn retire(path: &Path) -> Result<()> {
+    if let Some(m) = metadata(path)? {
+        if !m.is_file() {
+            return Err(invalid());
+        }
+        fs::remove_file(path)?;
+    }
+    cleanup_orphans(path)
+}
+
+fn asset_name(s: &str) -> bool {
+    if s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return true;
+    }
+    // A crash during replace() can also leave a complete temporary original.
+    s.strip_prefix(".stonenote-")
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(pid, id)| {
+            [pid, id]
+                .iter()
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+fn prune(dir: &Path, live: &HashSet<ResourceId>) -> Result<()> {
+    match metadata(dir)? {
+        None => return Ok(()),
+        Some(m) if m.is_dir() => (),
+        Some(_) => return Err(invalid()),
+    }
+    let keep: HashSet<_> = live.iter().copied().map(name).collect();
+    let mut empty = true;
+    for file in fs::read_dir(dir)? {
+        let file = file?;
+        let Some(name) = file.file_name().to_str().map(str::to_owned) else {
+            empty = false;
+            continue;
+        };
+        if asset_name(&name)
+            && !keep.contains(&name)
+            && file.file_type()?.is_file()
+            && metadata(&file.path())?.is_some_and(|m| m.is_file())
+        {
+            fs::remove_file(file.path())?;
+        } else {
+            empty = false;
+        }
+    }
+    if empty {
+        fs::remove_dir(dir)?;
+    }
+    Ok(())
 }
 fn checksum(length: &[u8], header: &[u8], data: &[u8]) -> u32 {
     let mut crc = crc32fast::Hasher::new();
@@ -256,6 +468,7 @@ pub fn load(path: &Path) -> Result<Recovered> {
     let mut f = File::open(path)?;
     let mut magic = [0; 8];
     f.read_exact(&mut magic)?;
+    let mut resources: HashMap<ResourceId, Weak<Resource>> = HashMap::new();
     if &magic != MAGIC {
         return Err(invalid());
     }
@@ -282,14 +495,39 @@ pub fn load(path: &Path) -> Result<Recovered> {
         let Some((patches, doc)) = payload[9..].split_at_checked(number(&payload[5..])) else {
             break;
         };
-        let Ok(mut next) = Canvas::decode(doc) else {
+        let decoded = if kind != APPEND {
+            container::decode(
+                &mut &doc[..],
+                doc.len() as u64,
+                Some(&mut |id, kind, n| {
+                    if let Some(resource) = resources.get(&id).and_then(Weak::upgrade) {
+                        return Ok(resource);
+                    }
+                    let mut f = File::open(asset_dir(path).join(name(id)))?;
+                    if f.metadata()?.len() != n as u64 {
+                        return Err(invalid());
+                    }
+                    let resource = Resource::new(kind, container::read_bytes(&mut f, n)?)
+                        .ok_or_else(invalid)?;
+                    resources.insert(id, Arc::downgrade(&resource));
+                    Ok(resource)
+                }),
+            )
+        } else {
+            codec::decode(doc).map(|c| (c, container::GroupTable::default()))
+        };
+        let Ok((mut next, groups)) = decoded else {
             break;
         };
         match (kind, &mut current) {
-            (BASE, None) if patches.is_empty() => current = Some(next),
+            (BASE, None) if patches.is_empty() => {
+                groups.install(&mut next)?;
+                current = Some(next);
+            }
             (APPEND, Some(c)) => apply_append(c, &mut next, patches)?,
             (EDIT, Some(c)) => {
                 apply_edit(c, &mut next, patches)?;
+                groups.install(&mut next)?;
                 current = Some(next);
             }
             _ => return Err(invalid()),
@@ -310,7 +548,7 @@ fn apply_append(c: &mut Canvas, next: &mut Canvas, patches: &[u8]) -> Result<()>
     if next.layout().is_paged() || !patches.len().is_multiple_of(16) {
         return Err(invalid());
     }
-    let mut added = std::mem::take(&mut next.document.contents_mut()[0].strokes).into_iter();
+    let mut added = std::mem::take(&mut next.document.contents_mut()[0].ink.strokes).into_iter();
     let mut previous = None;
     for patch in patches.as_chunks::<16>().0 {
         let page = number(patch);
@@ -322,6 +560,7 @@ fn apply_append(c: &mut Canvas, next: &mut Canvas, patches: &[u8]) -> Result<()>
             .contents_mut()
             .get_mut(page)
             .ok_or_else(invalid)?
+            .ink
             .strokes;
         if previous.is_some_and(|p| p >= page)
             || start != dst.len()
@@ -361,7 +600,7 @@ fn apply_edit(c: &mut Canvas, next: &mut Canvas, patches: &[u8]) -> Result<()> {
         .contents_mut()
         .iter_mut()
         .map(|p| {
-            std::mem::take(&mut p.strokes)
+            std::mem::take(&mut p.ink.strokes)
                 .into_iter()
                 .map(Some)
                 .collect()
@@ -369,8 +608,8 @@ fn apply_edit(c: &mut Canvas, next: &mut Canvas, patches: &[u8]) -> Result<()> {
         .collect();
     let mut runs = patches.as_chunks::<20>().0.iter().peekable();
     for (page, content) in next.document.contents_mut().iter_mut().enumerate() {
-        let mut added = std::mem::take(&mut content.strokes).into_iter();
-        let dst = &mut content.strokes;
+        let mut added = std::mem::take(&mut content.ink.strokes).into_iter();
+        let dst = &mut content.ink.strokes;
         while let Some(&run) = runs.peek() {
             if number(run) != page {
                 break;

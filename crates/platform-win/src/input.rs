@@ -64,6 +64,8 @@ pub enum Event {
     Ready(u32),
 }
 pub struct Packet {
+    pub shift: bool,
+    pub alt: bool,
     pub recv: u64,
     pub publish: u64,
     pub event: Event,
@@ -76,9 +78,16 @@ struct Sink {
 }
 impl Sink {
     fn send(&self, t: u64, event: Event) {
+        let down = match &event {
+            Event::Mouse { down, .. } => *down,
+            Event::Pen(rows, _) => rows.iter().any(|s| s.down),
+            _ => false,
+        };
         if self
             .tx
             .send(Packet {
+                shift: down && unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 },
+                alt: down && unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 },
                 recv: t,
                 publish: now(),
                 event,

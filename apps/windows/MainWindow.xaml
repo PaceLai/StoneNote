@@ -32,7 +32,20 @@
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                 <Button x:Name="FileButton" Click="ToggleFiles" ToolTipService.ToolTip="文件" AutomationProperties.Name="文件">
-                    <FontIcon Glyph="&#xE700;" FontSize="16" Foreground="#155F54"/>
+                    <Grid Width="18">
+                        <FontIcon Glyph="&#xE700;" FontSize="16" Foreground="#155F54"/>
+                        <TextBlock x:Name="MediaWarning" Text="!" Visibility="Collapsed" Foreground="#A73E16"
+                                   HorizontalAlignment="Right" VerticalAlignment="Top" FontWeight="Bold"
+                                   Margin="0,-8,-6,0" AutomationProperties.Name="部分媒体未能完整显示"/>
+                    </Grid>
+                </Button>
+                <Button x:Name="SelectButton" Click="SelectClick" AutomationProperties.Name="选择对象"
+                        ToolTipService.ToolTip="选择笔迹、图片和 PDF 对象  V">
+                    <PathIcon Width="16" Height="17" Foreground="#155F54" Data="M2,1 L17,11 L10,12 L7,19 Z"/>
+                </Button>
+                <Button Click="SelectionMenu" MinWidth="22" Padding="4,0" AutomationProperties.Name="选择方式"
+                        ToolTipService.ToolTip="点选、矩形套索或自由套索">
+                    <FontIcon Glyph="&#xE70D;" FontSize="10"/>
                 </Button>
                 <Button x:Name="PenButton" Click="PenClick" ToolTipService.ToolTip="手写笔  B" AutomationProperties.Name="手写笔" Background="#DEEEEA">
                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -104,7 +117,7 @@
                 <Button x:Name="DiagnosticsButton" Click="ToggleStats" ToolTipService.ToolTip="性能诊断  F12">
                     <FontIcon Glyph="&#xE9D9;" FontSize="16"/>
                 </Button>
-                <Button x:Name="ClearButton" Click="ClearClick" ToolTipService.ToolTip="清空画布，可撤销">
+                <Button x:Name="ClearButton" Click="ClearClick" ToolTipService.ToolTip="清空笔迹和自由对象，可撤销">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE74D;" FontSize="14"/>
                         <TextBlock x:Name="ClearLabel" Text="清空"/>
@@ -199,11 +212,29 @@
                 <TextBlock x:Name="PaperHint" FontSize="12" Foreground="#526467" TextWrapping="Wrap"/>
             </StackPanel>
         </StackPanel>
-        <StackPanel x:Name="FileBar" Grid.Row="4" Visibility="Collapsed" Orientation="Horizontal"
-                    Padding="16,4" Spacing="6" Background="#F6F8F8">
-            <Button Content="打开…" Click="OpenClick" ToolTipService.ToolTip="打开  Ctrl + O"/>
-            <Button Content="保存" Click="SaveClick" ToolTipService.ToolTip="保存  Ctrl + S"/>
-            <Button Content="另存为…" Click="SaveAsClick" ToolTipService.ToolTip="另存为  Ctrl + Shift + S"/>
+        <StackPanel Grid.Row="4">
+            <StackPanel x:Name="FileBar" Visibility="Collapsed" Orientation="Horizontal"
+                        Padding="16,4" Spacing="6" Background="#F6F8F8">
+                <Button Content="打开…" Click="OpenClick" ToolTipService.ToolTip="打开  Ctrl + O"/>
+                <Button Content="保存" Click="SaveClick" ToolTipService.ToolTip="保存  Ctrl + S"/>
+                <Button Content="另存为…" Click="SaveAsClick" ToolTipService.ToolTip="另存为  Ctrl + Shift + S"/>
+                <Button Content="插入图片或 PDF…" Click="ImportClick" Foreground="#155F54" Background="#DEEEEA"
+                        ToolTipService.ToolTip="仅选择可信的 PNG、JPEG 或 PDF 文件"/>
+            </StackPanel>
+            <StackPanel x:Name="ObjectBar" Visibility="Collapsed" Orientation="Horizontal" Padding="12,4" Spacing="5">
+                <Button x:Name="SelectionMode" Click="SelectionMenu" Foreground="#155F54" FontWeight="SemiBold"/>
+                <Button x:Name="SelectionOperation" Click="OperationMenu" ToolTipService.ToolTip="按住 Shift 添加，按住 Alt 减少"/>
+                <Button x:Name="SelectionFilter" Click="FilterMenu"/>
+                <TextBlock x:Name="SelectionCount" Foreground="#526467" VerticalAlignment="Center" FontSize="12" Margin="6,0"/>
+                <StackPanel x:Name="ObjectActions" Orientation="Horizontal" Spacing="3">
+                    <Button Content="上移一层" Click="RaiseClick"/>
+                    <Button Content="下移一层" Click="LowerClick"/>
+                    <Button Content="旋转 90°" Click="RotateClick"/>
+                </StackPanel>
+                <Button x:Name="DeleteSelection" Content="删除" Foreground="#9B3330" Click="RemoveObjectClick"/>
+                <Button x:Name="ClearSelection" Content="取消选择" Click="DeselectClick"/>
+                <Button Content="完成" Background="#DEEEEA" Foreground="#155F54" Click="PenClick"/>
+            </StackPanel>
         </StackPanel>
         <Border x:Name="RecoveryNotice" Grid.Row="5" Background="#FFF2D8" Padding="16,8" Visibility="Collapsed">
             <TextBlock x:Name="RecoveryWarningText" TextWrapping="Wrap" MaxLines="3" IsTextSelectionEnabled="True"/>
@@ -215,6 +246,41 @@
             </Grid.ColumnDefinitions>
             <Grid x:Name="Host" Background="White">
                 <SwapChainPanel x:Name="Panel"/>
+                <Canvas x:Name="EditLayer">
+                    <Border x:Name="EditBar" Visibility="Collapsed" Background="White" BorderBrush="#A9C8C2"
+                            BorderThickness="1" Padding="5" CornerRadius="12" SizeChanged="EditBarSizeChanged">
+                        <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollMode="Auto" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="5">
+                                <TextBlock x:Name="RotationReading" HorizontalAlignment="Center" Foreground="#155F54" Margin="8,4"/>
+                                <StackPanel x:Name="EditButtons" Orientation="Horizontal" Spacing="2">
+                                    <Button x:Name="EditColorButton" Content="颜色" Click="EditPanelClick"/>
+                                    <Button x:Name="EditWidthButton" Content="粗细" Click="EditPanelClick"/>
+                                    <Button x:Name="GroupButton" Content="组合" Click="EditActionClick" Tag="Group"/>
+                                    <Button x:Name="UngroupButton" Content="解组" Click="EditActionClick" Tag="Ungroup"/>
+                                    <Button Content="转 90°" Click="RotateClick"/>
+                                    <Button x:Name="EditOptionsButton" Content="选项 ▾" Click="EditPanelClick"/>
+                                    <Button Content="删除" Foreground="#9B3330" Click="RemoveObjectClick"/>
+                                    <Button Content="×" Click="DeselectClick" ToolTipService.ToolTip="取消选择"/>
+                                </StackPanel>
+                                <StackPanel x:Name="EditColorPanel" Visibility="Collapsed" Margin="8,2">
+                                    <StackPanel x:Name="SelectionColors" Orientation="Horizontal" Spacing="3"/>
+                                    <Slider x:Name="SelectionAlpha" Header="不透明度（%）" Minimum="0" Maximum="100" Value="100" StepFrequency="1"/>
+                                    <Button Content="应用不透明度" Click="EditActionClick" Tag="SetOpacity" Foreground="#155F54"/>
+                                </StackPanel>
+                                <StackPanel x:Name="EditWidthPanel" Visibility="Collapsed" Margin="8,2">
+                                    <CheckBox x:Name="AbsoluteWidth" Content="指定笔宽（压感笔最大值）" Click="WidthModeClick"/>
+                                    <Slider x:Name="SelectionWidth" Header="相对粗细（%）" Minimum="10" Maximum="400" Value="100" StepFrequency="1"/>
+                                    <Button Content="应用粗细" Click="EditActionClick" Tag="ScaleWidth" Foreground="#155F54"/>
+                                </StackPanel>
+                                <StackPanel x:Name="EditOptionsPanel" Visibility="Collapsed" Margin="8,2">
+                                    <CheckBox x:Name="SnapRotation" Content="旋转吸附" Click="EditActionClick" Tag="ToggleSnap"/>
+                                    <CheckBox x:Name="SyncWidth" Content="同步缩放笔宽" Click="EditActionClick" Tag="ToggleWidth"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </Canvas>
             </Grid>
             <Border x:Name="PalettePanel" Grid.Column="1" Width="356" Padding="20,16"
                     BorderBrush="#DFE4E5" BorderThickness="1,0,0,0" Visibility="Collapsed">

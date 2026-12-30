@@ -9,11 +9,15 @@ pub struct PageInfo {
     count: u32,
     width_mm: f64,
     height_mm: f64,
+    layout: u64,
 }
 
 fn info(c: &Canvas, center: Point) -> PageInfo {
     let Some((index, size)) = c.current_page(center) else {
-        return PageInfo::default();
+        return PageInfo {
+            layout: c.layout().id(),
+            ..Default::default()
+        };
     };
     let [width_mm, height_mm] = size.mm();
     PageInfo {
@@ -21,6 +25,7 @@ fn info(c: &Canvas, center: Point) -> PageInfo {
         count: c.layout().page_count() as u32,
         width_mm,
         height_mm,
+        layout: c.layout().id(),
     }
 }
 

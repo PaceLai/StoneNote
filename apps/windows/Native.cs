@@ -22,15 +22,20 @@ internal static class Native
     {
         internal int Index, Count;
         internal double WidthMm, HeightMm;
+        internal ulong LayoutId;
     }
     internal enum Command
     {
         Frame, ZoomOut, ZoomIn, Reset, Clear, Cancel, Redraw, Wheel, Undo, Redo, ResetStats,
         Pen, StrokeEraser, AreaEraser, PenColor = 14, SwitchCanvas = 15,
-        GoToPage = 16, InsertPage, RemovePage, MovePage, ResizePage, FitWidth, FitPage
+        GoToPage = 16, InsertPage, RemovePage, MovePage, ResizePage, FitWidth, FitPage,
+        SelectObject = 30, Raise, Lower, Rotate, RemoveObject,
+        Pick, Rectangle, Lasso, Replace, AddSelection, Subtract, FilterInk, FilterImage, FilterPdf, Deselect,
+        Group, Ungroup, Recolor, SetOpacity, ScaleWidth, SetWidth, ToggleWidth, ToggleSnap
     }
     [Flags]
-    internal enum FrameFlags { Retry = 1, CanUndo = 2, CanRedo = 4, Paged = 8, PageViewChanged = 16, Modified = 32 }
+    internal enum FrameFlags { Retry = 1, CanUndo = 2, CanRedo = 4, Paged = 8, PageViewChanged = 16, Modified = 32,
+        Selecting = 64, Selected = 128, IncompleteMedia = 256 }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     internal delegate void Wake();
 
@@ -55,6 +60,10 @@ internal static class Native
     internal static extern nint sn_open(nint parent, nint panel, in Layout layout, Wake wake, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_tick(nint session, Command command, in Layout layout, double x, double y, double steps, out double zoom, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void sn_edit_info(nint session, [Out] double[] info);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void sn_edit_region(nint session, int left, int top, int right, int bottom);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_configure(nint session, in InkSettings settings, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
@@ -88,10 +97,20 @@ internal static class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_release_file(nint incoming);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern nint sn_media_read(string path, nuint length, out uint pages, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern int sn_media_insert(nint session, nint file, ulong layout, int page, int mode,
+        string pages, nuint length, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void sn_media_release(nint file);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_log_capture(nint session, int paged, out nint job, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
     internal static extern int sn_log_write(nint job, string path, nuint length, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern int sn_log_cleanup(string path, nuint length, int retire, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_log_finish(nint session, int paged, nint job);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]

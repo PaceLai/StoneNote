@@ -86,7 +86,8 @@ impl Renderer {
         }
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
-            CurrentSurfaceTexture::Outdated => {
+            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                self.scene.clear();
                 self.surface.configure(&self.device, &self.config);
                 self.composition_scale = 0.;
                 return Ok(false);

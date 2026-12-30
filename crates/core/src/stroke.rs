@@ -22,7 +22,8 @@ enum Source {
 
 pub struct Stroke {
     id: StrokeId,
-    style: StrokeStyle,
+    pub(super) style: StrokeStyle,
+    pub(super) transform: crate::Transform,
     hz: u64,
     source: Source,
     min: Point,
@@ -32,6 +33,7 @@ impl Stroke {
     pub(super) fn new(pos: Point, style: StrokeStyle, hz: u64) -> Self {
         Self {
             id: StrokeId::next(),
+            transform: Default::default(),
             style,
             hz,
             source: Source::Owned(vec![]),
@@ -52,6 +54,7 @@ impl Stroke {
         let (min, max) = span.bounds(&raw);
         Self {
             id: StrokeId::next(),
+            transform: Default::default(),
             style,
             hz,
             source: Source::Shared(raw, span),
@@ -80,6 +83,7 @@ impl Stroke {
         if raw.len() != prefix
             || *span != Span::whole(raw)
             || self.style != tail.style
+            || self.transform != tail.transform
             || self.hz != tail.hz
             || tail.samples().len() != tail.point_count()
         {
@@ -100,6 +104,9 @@ impl Stroke {
     pub fn id(&self) -> StrokeId {
         self.id
     }
+    pub fn transform(&self) -> crate::Transform {
+        self.transform
+    }
     pub fn style(&self) -> StrokeStyle {
         self.style
     }
@@ -114,10 +121,14 @@ impl Stroke {
                 Brush::Fixed { .. } => Pressure::Linear,
                 Brush::PressurePen { .. } => pressure,
             },
-            ..Default::default()
+            trajectory: if self.transform == crate::Transform::default() {
+                stonenote_ink::Trajectory::Raw
+            } else {
+                stonenote_ink::Trajectory::Placed(self.transform)
+            },
         }
     }
-    fn path(&self) -> (&[RawSample], Span) {
+    pub(super) fn path(&self) -> (&[RawSample], Span) {
         match &self.source {
             Source::Owned(raw) => (raw, Span::whole(raw)),
             Source::Shared(raw, span) => (raw, *span),
@@ -135,10 +146,10 @@ impl Stroke {
         }
     }
     pub fn origin(&self) -> Point {
-        match &self.source {
+        self.transform.map(match &self.source {
             Source::Owned(raw) => raw[0].pos,
             Source::Shared(raw, span) => span.origin(raw),
-        }
+        })
     }
     /// Select the iterator once per upload, keeping clipping out of the
     /// incremental writing loop.
@@ -148,8 +159,9 @@ impl Stroke {
             Source::Shared(raw, span) => span.segments(raw, ink, first).for_each(visit),
         }
     }
-    pub(super) fn hits(&self, sweep: Sweep, pressure: Pressure, geometry: Geometry) -> bool {
-        if !sweep.overlaps_bounds(self.min, self.max, self.style.brush.max_radius()) {
+    pub fn hits(&self, sweep: Sweep, pressure: Pressure, geometry: Geometry) -> bool {
+        let [min, max] = self.bounds();
+        if !sweep.overlaps_bounds(min, max, self.style.brush.max_radius()) {
             return false;
         }
         let (raw, span) = self.path();
@@ -162,7 +174,8 @@ impl Stroke {
         pressure: Pressure,
         geometry: Geometry,
     ) -> Option<Vec<Stroke>> {
-        if !sweep.overlaps_bounds(self.min, self.max, self.style.brush.max_radius()) {
+        let [min, max] = self.bounds();
+        if !sweep.overlaps_bounds(min, max, self.style.brush.max_radius()) {
             return None;
         }
         let ink = self.pipeline(pressure);
@@ -171,11 +184,16 @@ impl Stroke {
         if pieces.is_empty() {
             return Some(vec![]);
         }
+        let transform = self.transform;
         let (raw, _) = self.share();
         Some(
             pieces
                 .into_iter()
-                .map(|span| Self::restore(self.style, self.hz, Arc::clone(&raw), span))
+                .map(|span| {
+                    let mut s = Self::restore(self.style, self.hz, Arc::clone(&raw), span);
+                    s.transform = transform;
+                    s
+                })
                 .collect(),
         )
     }
@@ -189,13 +207,32 @@ impl Stroke {
         };
         points.push(ink)
     }
+    /// Conservative centreline bounds in page coordinates. Raw bounds stay
+    /// immutable across edits, including rotations of already clipped pieces.
+    pub fn bounds(&self) -> [Point; 2] {
+        if self.transform == crate::Transform::default() {
+            return [self.min, self.max];
+        }
+        let mut low = self.transform.map(self.min);
+        let mut high = low;
+        for p in [
+            self.max,
+            [self.min[0], self.max[1]],
+            [self.max[0], self.min[1]],
+        ] {
+            let p = self.transform.map(p);
+            for i in 0..2 {
+                low[i] = low[i].min(p[i]);
+                high[i] = high[i].max(p[i]);
+            }
+        }
+        [low, high]
+    }
     /// Conservative outline in DIPs. Rasterization adds its own pixel margin.
     pub fn screen_bounds(&self, v: View) -> [Point; 2] {
+        let [min, max] = self.bounds();
         let r = self.style.brush.max_radius() * v.zoom;
-        [
-            v.screen(self.min).map(|x| x - r),
-            v.screen(self.max).map(|x| x + r),
-        ]
+        [v.screen(min).map(|x| x - r), v.screen(max).map(|x| x + r)]
     }
     pub fn visible(&self, v: View, size: Point) -> bool {
         let [a, b] = self.screen_bounds(v);

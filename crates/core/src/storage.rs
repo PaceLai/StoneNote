@@ -1,6 +1,9 @@
 //! Platform-neutral document snapshots. A worker owns the snapshot while
 //! the caller continues editing. Only acknowledge it after successful I/O.
 mod codec;
+mod container;
+pub(crate) use codec::LIMIT;
+pub(crate) use container::prepare_import;
 pub mod recovery;
 use crate::{Appearance, Canvas, PageSize, RawSample, Stroke, StrokeId, StrokeStyle, View};
 use std::{
@@ -21,6 +24,7 @@ pub struct DocumentFormat {
     pub extension: &'static str,
     pub mime_type: &'static str,
     pub magic: &'static [u8; 8],
+    /// The sole accepted version, including ink-only documents.
     pub version: u32,
 }
 
@@ -29,7 +33,7 @@ pub const DOCUMENT_FORMAT: DocumentFormat = DocumentFormat {
     extension: "stonenote",
     mime_type: "application/vnd.stonenote",
     magic: b"SNINK\x1a\r\n",
-    version: 1,
+    version: 3,
 };
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -40,6 +44,7 @@ pub struct SavePoint {
 
 struct Piece {
     id: StrokeId,
+    transform: crate::Transform,
     style: StrokeStyle,
     hz: u64,
     raw: Arc<Vec<RawSample>>,
@@ -56,6 +61,7 @@ impl Piece {
         };
         Self {
             id: stroke.id(),
+            transform: stroke.transform(),
             raw,
             span,
             style: stroke.style(),
@@ -69,6 +75,8 @@ pub struct Snapshot {
     view: View,
     sizes: Vec<PageSize>,
     pages: Vec<Vec<Piece>>,
+    media: Vec<crate::media::Media>,
+    groups: container::GroupTable,
 }
 
 impl Canvas {
@@ -109,8 +117,9 @@ impl Canvas {
             .iter_mut()
             .enumerate()
             .map(|(page, content)| {
-                let n = content.strokes.len();
+                let n = content.ink.strokes.len();
                 content
+                    .ink
                     .strokes
                     .iter_mut()
                     .enumerate()
@@ -123,33 +132,39 @@ impl Canvas {
             view: self.view,
             sizes: self.layout().sizes().collect(),
             pages,
+            groups: container::GroupTable::capture(&self.document.contents),
+            media: self
+                .document
+                .contents
+                .iter()
+                .map(|c| c.media.clone())
+                .collect(),
         }
     }
 
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        codec::decode(bytes)
+        container::read(&mut &bytes[..], bytes.len() as u64)
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(codec::LIMIT as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        Self::decode(&bytes)
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        container::read(&mut file, len)
     }
 }
 
 impl Snapshot {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
-        codec::encode(self)
+        let mut out = Vec::new();
+        container::write(self, &mut out)?;
+        Ok(out)
     }
     pub fn point(&self) -> SavePoint {
         self.point
     }
 
     pub fn save(&self, path: &Path) -> io::Result<SavePoint> {
-        let bytes = self.encode()?;
-        replace(path, |file| file.write_all(&bytes))?;
+        replace(path, |file| container::write(self, file))?;
         Ok(self.point)
     }
 }

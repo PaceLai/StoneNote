@@ -7,9 +7,9 @@ pub const INFO_BYTES: usize = 32;
 // Native endian, shared with PenRenderer.publishPages. Zero pages = infinite canvas.
 pub fn info(canvas: &Canvas, extent: Point) -> [u8; INFO_BYTES] {
     let mut bytes = [0; INFO_BYTES];
+    bytes[..8].copy_from_slice(&canvas.layout().id().to_ne_bytes());
     if let Some((index, size)) = canvas.current_page(extent.map(|x| x * 0.5)) {
         let [width, height] = size.mm();
-        bytes[..8].copy_from_slice(&canvas.layout().id().to_ne_bytes());
         bytes[8..12].copy_from_slice(&(index as i32).to_ne_bytes());
         bytes[12..16].copy_from_slice(&(canvas.layout().page_count() as i32).to_ne_bytes());
         bytes[16..24].copy_from_slice(&width.to_ne_bytes());
@@ -33,13 +33,7 @@ impl Request {
         }
         let current = c.current_page(extent.map(|x| x * 0.5));
         if self.op == 15 {
-            return (self.layout
-                == if current.is_some() {
-                    c.layout().id()
-                } else {
-                    0
-                })
-            .then_some(Command::SwitchCanvas);
+            return (self.layout == c.layout().id()).then_some(Command::SwitchCanvas);
         }
         let (index, paper) = current?;
         if self.layout != c.layout().id() || self.index != index as i32 {
@@ -86,7 +80,8 @@ mod tests {
     #[test]
     fn page_protocol_preserves_paper_and_rejects_stale_edits() {
         let mut s = Session::new(1.try_into().unwrap());
-        assert_eq!(info(s.canvas(), EXTENT), [0; INFO_BYTES]);
+        assert_eq!(&info(s.canvas(), EXTENT)[8..], &[0; INFO_BYTES - 8]);
+        assert_eq!(request(&s, 15).layout, s.canvas().layout().id());
         let switch = request(&s, 15);
         assert!(switch.apply(&mut s, 1, EXTENT));
         assert!(!switch.apply(&mut s, 2, EXTENT));
