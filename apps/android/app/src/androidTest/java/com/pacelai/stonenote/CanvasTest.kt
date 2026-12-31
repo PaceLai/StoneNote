@@ -725,6 +725,26 @@ class CanvasTest {
         }
     }
 
+    @Test fun fingerCancellationDropsPendingTapAndNextDragReplaysHistory() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            ready(scenario)
+            val finger = MotionEvent.TOOL_TYPE_FINGER
+            scenario.onActivity { a ->
+                a.editor.toggleFingerWriting()
+                with(Pen(a, a.canvas)) {
+                    send(MotionEvent.ACTION_DOWN, 30, 65, tool = finger)
+                    send(MotionEvent.ACTION_CANCEL, 30, 65, tool = finger)
+                    send(MotionEvent.ACTION_DOWN, 20, 45, tool = finger)
+                    send(MotionEvent.ACTION_MOVE, 80, 45, tool = finger, history = 50 to 25)
+                    send(MotionEvent.ACTION_UP, 80, 45, tool = finger)
+                }
+            }
+            val image = awaitInk(scenario, 50, 25)
+            assertFalse(image.dark(50, 45))
+            assertFalse(image.dark(30, 65))
+        }
+    }
+
     @Test fun fingerPanAndPinchMoveInkWithoutLeavingDots() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             ready(scenario)

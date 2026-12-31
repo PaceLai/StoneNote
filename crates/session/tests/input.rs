@@ -22,6 +22,157 @@ const FINGER: Pointer = Pointer {
     tool: PointerTool::Finger,
 };
 
+fn touch(s: &mut Session, phase: stonenote_session::Phase, id: u64, x: f64, xs: &[f64]) {
+    let points: Vec<_> = xs.iter().map(|&x| [x, 0.]).collect();
+    s.touch(stonenote_session::TouchFrame {
+        sample: sample(Pointer { id, ..FINGER }, phase, x),
+        history: &[],
+        contacts: &points,
+        slop: 4.,
+        pixel: 0.5,
+    });
+}
+
+#[test]
+fn pinch_suppresses_pending_tap_and_rebases_on_lift_of_first_finger() {
+    let mut s = editor();
+    s.set_input_mode(stonenote_session::InputMode::PenAndFinger);
+    touch(&mut s, Down, 7, 10., &[10.]);
+    touch(&mut s, Move, 7, 11., &[11.]);
+    touch(&mut s, Down, 9, 31., &[11., 31.]);
+    touch(&mut s, Move, 7, 6., &[6., 46.]);
+    assert_eq!(s.canvas().view.zoom, 2.);
+    assert_eq!(s.canvas().view.world([26., 0.]), [21., 0.]);
+    touch(&mut s, Up, 7, 6., &[46.]);
+    touch(&mut s, Move, 9, 56., &[56.]);
+    touch(&mut s, Up, 9, 56., &[]);
+    assert_eq!(s.canvas().view.world([36., 0.]), [21., 0.]);
+    assert!(!s.canvas().can_undo());
+    touch(&mut s, Down, 7, 36., &[36.]);
+    assert!(!s.canvas().has_contact());
+    touch(&mut s, Up, 7, 37., &[]);
+    assert_eq!(s.canvas().strokes()[0].point_count(), 1);
+    assert!(!s.canvas().has_contact());
+}
+
+#[test]
+fn pinch_preserves_finger_ink_and_remaining_finger_only_pans() {
+    let mut s = editor();
+    s.set_input_mode(stonenote_session::InputMode::PenAndFinger);
+    touch(&mut s, Down, 7, 10., &[10.]);
+    touch(&mut s, Move, 7, 14., &[14.]);
+    assert!(s.canvas().has_contact());
+    touch(&mut s, Down, 9, 24., &[14., 24.]);
+    assert!(!s.canvas().has_contact());
+    touch(&mut s, Up, 9, 24., &[14.]);
+    touch(&mut s, Move, 7, 26., &[26.]);
+    touch(&mut s, Up, 7, 26., &[]);
+    assert_eq!(s.canvas().view.origin, [-12., 0.]);
+    assert_eq!(s.canvas().stroke_count(), 1);
+    assert_eq!(s.canvas().strokes()[0].point_count(), 2);
+    assert!(s.command(Command::Undo, 125, [100.; 2]));
+    assert_eq!(s.canvas().stroke_count(), 0);
+}
+
+#[test]
+fn pen_only_allows_selection_but_pinch_abandons_the_drag() {
+    let mut s = editor();
+    s.set_input_mode(stonenote_session::InputMode::PenOnly);
+    s.pointer(sample(PEN, Down, 10.));
+    s.pointer(sample(PEN, Move, 150.));
+    s.pointer(sample(PEN, Up, 150.));
+    let original = s.canvas().content_state();
+    s.selection_command(35);
+    touch(&mut s, Down, 7, 80., &[80.]);
+    touch(&mut s, Up, 7, 80., &[]);
+    assert_eq!(s.selected_elements().len(), 1);
+    touch(&mut s, Down, 7, 80., &[80.]);
+    touch(&mut s, Move, 7, 100., &[100.]);
+    assert!(s.element_preview().is_some());
+    touch(&mut s, Down, 9, 140., &[100., 140.]);
+    assert!(s.element_preview().is_none());
+    touch(&mut s, Up, 9, 140., &[100.]);
+    touch(&mut s, Up, 7, 100., &[]);
+    assert_eq!(s.canvas().content_state(), original);
+    assert_eq!(s.selected_elements().len(), 1);
+}
+
+#[test]
+fn pen_takeover_discards_pending_finger_and_ignores_touch_until_fresh_down() {
+    let mut s = editor();
+    s.set_input_mode(stonenote_session::InputMode::PenAndFinger);
+    touch(&mut s, Down, 7, 1., &[1.]);
+    s.pointer(sample(PEN, Down, 30.));
+    s.touch(stonenote_session::TouchFrame {
+        sample: sample(
+            Pointer {
+                tool: PointerTool::Finger,
+                ..PEN
+            },
+            Cancel,
+            30.,
+        ),
+        contacts: &[],
+        history: &[],
+        slop: 0.,
+        pixel: 1.,
+    });
+    assert!(s.canvas().has_contact());
+    touch(&mut s, Down, 9, 20., &[20.]);
+    touch(&mut s, Move, 9, 50., &[50.]);
+    s.pointer(sample(PEN, Up, 30.));
+    touch(&mut s, Move, 7, 60., &[60.]);
+    touch(&mut s, Up, 7, 60., &[]);
+    touch(&mut s, Up, 9, 50., &[]);
+    assert_eq!(s.canvas().stroke_count(), 1);
+    assert_eq!(s.canvas().strokes()[0].samples()[0].pos, [30., 0.]);
+    assert_eq!(s.canvas().view.origin, [0.; 2]);
+}
+
+#[test]
+fn pending_touch_ends_on_cancel_mode_change_or_document_replacement() {
+    use stonenote_session::InputMode::*;
+    let mut s = editor();
+    s.set_input_mode(PenAndFinger);
+    for case in 0..5 {
+        touch(&mut s, Down, 7, 1., &[1.]);
+        match case {
+            0 => s.cancel_device(FINGER.device),
+            1 => s.cancel(),
+            2 => touch(&mut s, Cancel, 7, 1., &[]),
+            3 => {
+                s.set_input_mode(PenOnly);
+                s.set_input_mode(PenAndFinger);
+            }
+            _ => {
+                s.install(&mut Default::default()).unwrap();
+            }
+        }
+        touch(&mut s, Up, 7, 1., &[]);
+        assert!(!s.canvas().can_undo());
+    }
+    touch(&mut s, Down, 7, 1., &[1.]);
+    s.cancel_device(PEN.device);
+    touch(&mut s, Up, 7, 1., &[]);
+    assert_eq!(s.canvas().stroke_count(), 1);
+}
+
+#[test]
+fn navigation_rebases_after_third_contact_and_ignores_tiny_spans() {
+    let mut s = editor();
+    s.set_input_mode(stonenote_session::InputMode::PenOnly);
+    touch(&mut s, Down, 7, 1., &[1.]);
+    touch(&mut s, Move, 7, 6., &[6.]);
+    touch(&mut s, Down, 8, 6.25, &[6., 6.25]);
+    touch(&mut s, Move, 7, 5., &[5., 7.25]);
+    touch(&mut s, Down, 9, 100., &[5., 7.25, 100.]);
+    touch(&mut s, Up, 7, 5., &[7.25, 100.]);
+    touch(&mut s, Move, 8, 10.25, &[10.25, 103.]);
+    assert_eq!(s.canvas().view.origin, [-8., 0.]);
+    assert_eq!(s.canvas().view.zoom, 1.);
+    assert!(!s.canvas().can_undo());
+}
+
 #[test]
 fn moving_pinch_centroid_preserves_world_point_and_view_history() {
     let mut s = editor();

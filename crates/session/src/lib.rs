@@ -5,6 +5,7 @@ mod documents;
 mod input;
 pub mod media;
 pub mod paper;
+mod touch;
 use documents::Document;
 pub use documents::StagedDocument;
 pub use input::{
@@ -14,6 +15,7 @@ use std::num::NonZeroU64;
 use stonenote_core::paper::{PaperScope, PaperStyle};
 use stonenote_core::{Canvas, PageFit, PageSize, Point, StrokeId, StrokeStyle, Tool};
 use stonenote_ink::{Geometry, Pressure};
+pub use touch::TouchFrame;
 
 /// Captured before opening a native picker. Never redirect a pending
 /// selection to another sheet after a layout change or document switch.
@@ -43,6 +45,7 @@ pub struct Session {
     anchor: Option<Point>,
     cursor: Option<Point>,
     active_pointer: Option<input::Contact>,
+    touch: Option<touch::Gesture>,
     bindings: PenBindings,
     last_eraser: Tool,
     input_mode: InputMode,
@@ -67,6 +70,7 @@ impl Session {
             anchor: None,
             cursor: None,
             active_pointer: None,
+            touch: None,
             bindings: PenBindings::default(),
             last_eraser: Tool::StrokeEraser { diameter_dip: 20 },
             input_mode,
@@ -158,6 +162,7 @@ impl Session {
     }
 
     pub fn cancel(&mut self) {
+        self.touch = None;
         self.cancel_preview();
         self.hover(None);
         self.active_pointer = None;

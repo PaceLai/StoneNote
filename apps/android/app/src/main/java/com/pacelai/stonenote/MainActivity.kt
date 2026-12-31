@@ -86,7 +86,6 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateStatus() {
-        if (!renderer.ready) renderer.resetGestures()
         status = renderer.error?.let { "画布加载失败\n$it" }
             ?: if (renderer.ready) null else "正在加载画布…"
     }

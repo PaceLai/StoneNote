@@ -4,6 +4,7 @@ import android.hardware.input.InputManager
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
@@ -12,12 +13,7 @@ import java.util.concurrent.ArrayBlockingQueue
 class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> Unit,
                   private val historyChanged: (History) -> Unit) :
     InkRenderer(changed), InputManager.InputDeviceListener {
-    private val fingers = FingerGestures(::samples, ::navigate)
-    private var penDevice: Int? = null
-    private var penId = -1
     private var history = 0
-    private var fingerWriting = false
-    private var selecting = false
     private val pageBuffer = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder())
     private val editBuffer = ByteBuffer.allocateDirect(48).order(ByteOrder.nativeOrder())
     private var lastBox: SelectionBox? = null
@@ -90,11 +86,6 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
         history = flags
         ui.post {
             val active = flags and 16 != 0
-            if (selecting != active) {
-                resetGestures()
-                selecting = active
-                fingers.write = fingerWriting || selecting
-            }
             historyChanged(History(flags and 1 != 0, flags and 2 != 0, (flags ushr 2) and 3,
                 active, flags and 32 != 0, flags ushr 9, box))
         }
@@ -114,9 +105,6 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
     fun select(preset: InkPreset) = edit(preset.tool.code, preset.argb, preset.width)
     fun perform(action: Edit, value: Double = 0.0) = edit(action.code, width = value)
     fun fingerWriting(enabled: Boolean) {
-        resetGestures()
-        fingerWriting = enabled
-        fingers.write = enabled || selecting
         edit(if (enabled) 8 else 7)
     }
 
@@ -130,25 +118,6 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
             if (code == Edit.Undo.code || code == Edit.Redo.code) publishPages()
             publishHistory()
         }
-    }
-
-    private fun navigate(time: Long, x: Float, y: Float, nx: Float, ny: Float, scale: Double) {
-        handler.post {
-            if (!open) return@post
-            when (NativeInk.navigate(time, x, y, nx, ny, scale)) {
-                -1 -> return@post fail(NativeInk.info())
-                1 -> {
-                    if (pageState.paged) pageDirty = true
-                    schedule()
-                }
-            }
-            if (x == nx && y == ny && scale == 1.0) publishHistory()
-        }
-    }
-
-    fun resetGestures(device: Int? = null) {
-        fingers.reset(device)
-        if (device == null || device == penDevice) penDevice = null
     }
 
     override fun onClosed() {
@@ -166,8 +135,11 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
         val action = event.actionMasked
         if (event.getToolType(index) == MotionEvent.TOOL_TYPE_FINGER &&
             (0 until event.pointerCount).all { event.getToolType(it) == MotionEvent.TOOL_TYPE_FINGER }) {
-            if (penDevice == null) fingers.touch(view, event)
-            if (action == MotionEvent.ACTION_CANCEL) cancelInput(event.deviceId)
+            // A rejected palm can share the stylus device ID. Only cancel
+            // the finger stream, leaving device-wide interruption to the OS.
+            val slop = if (action == MotionEvent.ACTION_DOWN)
+                ViewConfiguration.get(view.context).scaledTouchSlop else 0
+            samples(event, index, slop)
             return true
         }
         when (event.actionMasked) {
@@ -175,14 +147,10 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
                 val tool = event.getToolType(index)
                 if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
                     view.requestUnbufferedDispatch(event)
-                    fingers.reset()
-                    penDevice = event.deviceId
-                    penId = event.getPointerId(index)
                 }
                 if (event.getToolType(index) != MotionEvent.TOOL_TYPE_FINGER) samples(event, index)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (penDevice == event.deviceId && penId == event.getPointerId(index)) penDevice = null
                 if (event.getToolType(index) != MotionEvent.TOOL_TYPE_FINGER) samples(event, index)
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL -> {
@@ -200,21 +168,30 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
         return true
     }
 
-    private fun samples(e: MotionEvent, i: Int) {
+    private fun samples(e: MotionEvent, i: Int, slop: Int = 0) {
         val device = e.deviceId
         val pointer = e.getPointerId(i)
         val tool = e.getToolType(i)
         val action = e.actionMasked
         val cancelled = (e.flags and MotionEvent.FLAG_CANCELED) != 0
         val hasTilt = e.device?.getMotionRange(MotionEvent.AXIS_TILT, e.source) != null
-        val history = e.historySize
-        val count = history + 1
-        val buffer = if (count <= BATCH_SIZE) free.poll() else null
-        val rows = buffer ?: ByteBuffer.allocateDirect(maxOf(count, BATCH_SIZE) * POINTER_ROW_BYTES)
+        val finger = tool == MotionEvent.TOOL_TYPE_FINGER
+        val lifted = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+        val contacts = when {
+            !finger -> -1
+            action == MotionEvent.ACTION_CANCEL || cancelled -> 0
+            lifted -> e.pointerCount - 1
+            else -> e.pointerCount
+        }
+        val historySize = if (finger && e.pointerCount > 1) 0 else e.historySize
+        val count = historySize + 1
+        val bytes = count * POINTER_ROW_BYTES + maxOf(contacts, 0) * 8
+        val buffer = if (bytes <= BUFFER_BYTES) free.poll() else null
+        val rows = buffer ?: ByteBuffer.allocateDirect(maxOf(bytes, BUFFER_BYTES))
             .order(ByteOrder.nativeOrder())
         rows.clear()
         // Historical samples have no independent button state. Only DOWN binds an action.
-        for (h in 0 until history) {
+        for (h in 0 until historySize) {
             rows.putPointer(e.getHistoricalEventTimeNanos(h),
                 e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
                 e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h), e.getHistoricalOrientation(i, h),
@@ -223,22 +200,24 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
         rows.putPointer(e.eventTimeNanos, e.getX(i), e.getY(i), e.getPressure(i),
             e.getAxisValue(MotionEvent.AXIS_TILT, i), e.getOrientation(i),
             action, tool, cancelled, hasTilt, e.buttonState)
+        if (contacts > 0) for (j in 0 until e.pointerCount) {
+            if (!lifted || j != i) rows.putFloat(e.getX(j)).putFloat(e.getY(j))
+        }
         handler.post {
             try {
                 if (!open) return@post
-                val result = NativeInk.push(rows, count, device, pointer)
+                val result = NativeInk.push(rows, count, device, pointer, contacts, slop)
                 if (result < 0) return@post fail(NativeInk.info())
                 if (result > 0) schedule()
                 if (action != MotionEvent.ACTION_MOVE || cancelled) publishHistory()
-                if (history and 16 != 0 && pageState.paged) pageDirty = true
+                if (pageState.paged && (finger || history and 16 != 0)) pageDirty = true
             } finally {
-                if (rows.capacity() == BATCH_SIZE * POINTER_ROW_BYTES) free.offer(rows)
+                if (rows.capacity() == BUFFER_BYTES) free.offer(rows)
             }
         }
     }
 
     fun cancelInput(device: Int? = null) {
-        resetGestures(device)
         if (!ready) return
         handler.post {
             if (!open) return@post
@@ -255,6 +234,6 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
     override fun onInputDeviceChanged(deviceId: Int) = cancelInput(deviceId)
 
     private companion object {
-        const val BATCH_SIZE = 16
+        const val BUFFER_BYTES = 16 * POINTER_ROW_BYTES
     }
 }

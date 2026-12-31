@@ -8,8 +8,9 @@
 - [InkRenderer](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/InkRenderer.kt) 统一管理 HandlerThread、Choreographer、表面销毁同步与重试。首次 present 成功后才报告就绪。每个表面独立监听 eventfd，在解码完成后按需请求下一帧。静止时不持续绘制。见[媒体显示和模拟器验证](media-handoff.md#2c-已接入两端按需刷新)。
 - [JNI](../crates/platform-android/src/bridge.rs) 在绘制线程管理 Session 和 Renderer。表面销毁时结束当前接触并释放 GPU 资源，重建后重新绘制原会话。
 - [编辑界面](../apps/android/app/src/main/java/com/pacelai/stonenote/EditorBars.kt)顶部放「文件」「画布」和手指书写开关，清空需要确认且可撤销。悬浮条从左侧六点手柄拖动。压感笔、荧光笔独立记忆颜色、不透明度与宽度。再点已选橡皮切换整笔或区域模式，粗细按钮调整直径。操作见 [README](../README.md#android-工程)。
-- [绘制线程](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/PenRenderer.kt)串行提交工具和编辑命令，保留笔尖按下时的即时分发和 32 字节采样协议。手写笔优先，默认单指平移，双指平移和缩放。[手指书写](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/FingerGestures.kt)启用时，首指按下暂存到点按结束或滑动超过系统阈值。第二指提前落下则不落墨。已开始的手指笔迹转双指时会结束并保留，剩下一指继续导航，全部抬起后才能再起笔。
-- [采样缓冲区](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/PointerBuffer.kt)与 [Rust 解码](../crates/platform-android/src/pen.rs)共用每行 32 字节的协议。保留纳秒时钟、浮点坐标、原始压力和全部历史点。末字节的第 0、5、6 位分别表示倾斜有效、主键和副键。按钮状态仅来自当前事件。
+- [PenRenderer](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/PenRenderer.kt) 负责笔尖按下时请求即时分发，复制系统样本和滑动阈值，在绘制线程串行提交输入和命令。长按菜单由 Android 界面识别并中断对应输入。[共享手势](../crates/session/src/touch.rs)处理手写笔优先、延迟落墨、单指平移、双指缩放和抬指后的导航，直接读取当前工具与输入模式。
+- [采样缓冲区](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/PointerBuffer.kt)与 [Rust 解码](../crates/platform-android/src/pen.rs)共用每行 32 字节的协议。笔与单指批次保留纳秒时钟、浮点坐标、原始压力和历史点。末字节的第 0、5、6 位分别表示倾斜有效、主键和副键。按钮状态仅来自当前事件。
+- `NativeInk.push` 的 `contacts = -1` 沿用笔与 Tablet Bench 的采样布局。手指批次在采样行后追加 `contacts` 对物理像素坐标，每对两个原生字节序的 Float，抬起的指针不计入。多指导航使用当前帧的位置，Rust 平台层统一换算显示密度。Kotlin 与动态库须配套构建。
 - [共享输入](technical-design.md#共享输入规则)按落笔状态决定临时擦除或平移。笔端切换可能导致 Compose 发送不带原设备信息的取消事件，此时清理当前输入。侧键操作及硬件差异见[实测记录](pen-side-buttons.md)。
 
 ## 分页与文档
@@ -35,7 +36,7 @@ Set-Location apps/android
 .\gradlew.bat --offline :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :tablet-bench:assembleDebug :tablet-bench:assembleDebugAndroidTest :tablet-bench:testDebugUnitTest
 ~~~
 
-侧键接入后，API 37 主机 GPU 模拟器的正式应用测试运行了 18 项，无失败。文档替换测试在对话框关闭且重新获得焦点后输入。跨端样本往返需单独启用。实笔性能对照见 [Tablet Bench 记录](android-tablet-bench-handoff.md)，正式应用的长时间书写与并发保存仍需单独测量。
+共享手势接入后，API 37 主机 GPU 模拟器通过正式应用 25 项常规用例，另用新生成的 V4 样本启用并通过 4 项媒体用例和 1 项跨端往返。覆盖手指取消后重新书写、历史点、单指平移、双指缩放、关闭手指书写后拖动 PDF 对象和撤销。Tablet Bench 通过 8 项常规用例，未运行本地实笔回放。运行器汇总会包含因缺少参数跳过的用例。模拟器合成事件不能验证真机防误触和手写延迟。实笔性能对照见 [Tablet Bench 记录](android-tablet-bench-handoff.md)。
 
 ### 跨端文件回归
 

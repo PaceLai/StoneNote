@@ -64,6 +64,7 @@ impl Session {
     }
 
     fn activate(&mut self, mut next: Document) -> Document {
+        self.touch = None;
         self.paper.initialized = true;
         self.close_paper();
         self.deselect();

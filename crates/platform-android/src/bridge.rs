@@ -457,29 +457,6 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_history(_: Ptr, 
     })
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_navigate(
-    _: Ptr,
-    _: Ptr,
-    time: i64,
-    x: f32,
-    y: f32,
-    next_x: f32,
-    next_y: f32,
-    scale: f64,
-) -> i32 {
-    renderer(|r, session| {
-        let dip = |p: f32| f64::from(p) / r.density;
-        session.navigate(
-            time as u64,
-            [x, y].map(dip),
-            [next_x, next_y].map(dip),
-            scale,
-        );
-        Ok(i32::from(session.needs_redraw()))
-    })
-}
-
 // File calls also work between surfaces, e.g. while returning from a picker.
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_clipBegin(
@@ -677,12 +654,15 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_push(
     count: i32,
     device: i32,
     pointer: i32,
+    contacts: i32,
+    slop: i32,
 ) -> i32 {
     renderer(|r, session| {
-        if !(1..=32768).contains(&count) {
+        if !(1..=32768).contains(&count) || !(-1..=32).contains(&contacts) {
             return Err("Invalid sample count".into());
         }
-        let length = count as usize * crate::pen::ROW;
+        let samples = count as usize * crate::pen::ROW;
+        let length = samples + contacts.max(0) as usize * 8;
         let ptr = unsafe { sn_buffer(env, buffer, length as i64) };
         if ptr.is_null() {
             return Err("Invalid direct buffer".into());
@@ -690,7 +670,12 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_push(
         // SAFETY: the worker exclusively owns this direct buffer and keeps it
         // alive for the duration of the call. sn_buffer checked its capacity.
         let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), length) };
-        crate::pen::push(session, r.density, device, pointer, bytes)
+        if contacts < 0 {
+            crate::pen::push(session, r.density, device, pointer, bytes)
+        } else {
+            let (rows, positions) = bytes.split_at(samples);
+            crate::pen::touch(session, r.density, device, pointer, rows, positions, slop)
+        }
     })
 }
 

@@ -146,9 +146,7 @@ impl Session {
 
     /// A pen owns the canvas until lift. Starting navigation ends finger ink.
     pub fn navigate(&mut self, time: u64, from: Point, to: Point, factor: f64) {
-        if self
-            .active_pointer
-            .is_some_and(|p| p.pointer.tool != PointerTool::Finger)
+        if self.non_finger_active()
             || !factor.is_finite()
             || factor <= 0.
             || !from.into_iter().chain(to).all(f64::is_finite)
@@ -164,7 +162,12 @@ impl Session {
         }
     }
 
-    fn end_active(&mut self) {
+    pub(super) fn non_finger_active(&self) -> bool {
+        self.active_pointer
+            .is_some_and(|p| p.pointer.tool != PointerTool::Finger)
+    }
+
+    pub(super) fn end_active(&mut self) {
         if let Some(old) = self.active_pointer.take() {
             if old.action == Action::Selection {
                 self.cancel_preview();
@@ -176,6 +179,9 @@ impl Session {
     }
 
     pub fn cancel_device(&mut self, device: u64) {
+        if self.touch.as_ref().is_some_and(|g| g.device == device) {
+            self.touch = None;
+        }
         if self
             .active_pointer
             .is_some_and(|p| p.pointer.device == device)
@@ -196,9 +202,7 @@ impl Session {
             }
             PointerTool::Finger => {
                 (self.input_mode == InputMode::PenAndFinger || self.selecting())
-                    && self
-                        .active_pointer
-                        .is_none_or(|active| active.pointer.tool == PointerTool::Finger)
+                    && !self.non_finger_active()
             }
             PointerTool::Unknown => false,
         };
@@ -267,6 +271,9 @@ impl Session {
         }
         // Latch only side-button actions. Existing keyboard/mouse pan remains live.
         let starting = self.active_pointer.is_none();
+        if starting && p.tool != PointerTool::Finger {
+            self.touch = None;
+        }
         let action = match self.active_pointer.as_mut() {
             Some(active) => {
                 active.finger_tap = None;

@@ -34,8 +34,9 @@ internal object NativeInk {
     external fun pageInfo(buffer: ByteBuffer): Int
     external fun page(op: Int, layout: Long, index: Int, destination: Int,
                       width: Double, height: Double, time: Long): Int
-    external fun navigate(time: Long, x: Float, y: Float, nextX: Float, nextY: Float, scale: Double): Int
-    external fun push(points: ByteBuffer, count: Int, device: Int, pointer: Int): Int
+    // -1 keeps the pen/benchmark format. Touch appends x/y float pairs for all fingers still down.
+    external fun push(points: ByteBuffer, count: Int, device: Int, pointer: Int,
+                      contacts: Int = -1, slop: Int = 0): Int
     external fun cancel(device: Int, all: Boolean): Int
     // -1 error, 0 retry, otherwise presented. Bits 1..3 indicate another
     // upload frame, worker pending and incomplete media. Bits 4+ are bytes.

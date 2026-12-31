@@ -1,5 +1,5 @@
 use stonenote_session::{
-    PenBindings, PenButtons, Phase, Pointer, PointerSample, PointerTool, Session, Tilt,
+    PenBindings, PenButtons, Phase, Pointer, PointerSample, PointerTool, Session, Tilt, TouchFrame,
 };
 
 // PointerBuffer.kt, native order: uptime ns, physical x/y, raw pressure,
@@ -60,6 +60,48 @@ fn decode(row: &[u8; ROW], density: f64, device: i32, id: u64) -> Result<Pointer
     })
 }
 
+// Finger batches append the active positions in MotionEvent index order.
+// Never retain a borrow of the pooled Android buffer beyond this call.
+pub fn touch(
+    session: &mut Session,
+    density: f64,
+    device: i32,
+    pointer: i32,
+    rows: &[u8],
+    positions: &[u8],
+    slop: i32,
+) -> Result<i32, String> {
+    let id = u64::try_from(pointer).map_err(|_| "Invalid pointer")?;
+    let (rows, tail) = rows.as_chunks::<ROW>();
+    let (points, extra) = positions.as_chunks::<8>();
+    if !tail.is_empty() || !extra.is_empty() || points.len() > 32 {
+        return Err("Invalid touch frame".into());
+    }
+    let (last, earlier) = rows.split_last().ok_or("Missing finger sample")?;
+    let sample = decode(last, density, device, id)?;
+    let history = earlier
+        .iter()
+        .map(|row| decode(row, density, device, id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut contacts = [[0.; 2]; 32];
+    for (point, bytes) in contacts.iter_mut().zip(points) {
+        let coord =
+            |i| f64::from(f32::from_ne_bytes(bytes[i..i + 4].try_into().unwrap())) / density;
+        *point = [coord(0), coord(4)];
+        if !point.iter().all(|p| p.is_finite()) {
+            return Err("Invalid finger position".into());
+        }
+    }
+    session.touch(TouchFrame {
+        sample,
+        history: &history,
+        contacts: &contacts[..points.len()],
+        slop: f64::from(slop) / density,
+        pixel: 1. / density,
+    });
+    Ok(i32::from(session.needs_redraw()))
+}
+
 pub fn push(
     session: &mut Session,
     density: f64,
@@ -111,6 +153,32 @@ mod tests {
         out[28] = action;
         out[29] = 2;
         out
+    }
+
+    #[test]
+    fn finger_frames_scale_slop_and_replay_history_only_after_commit() {
+        use stonenote_session::InputMode;
+        let mut s = Session::with_input(1000.try_into().unwrap(), InputMode::PenAndFinger);
+        let finger = |action, time, x| {
+            let mut r = row(action, time, x, 0.75);
+            r[29] = 1;
+            r
+        };
+        let pos = |x: f32| [x.to_ne_bytes(), 4.25_f32.to_ne_bytes()].concat();
+        touch(&mut s, 2., -1, 7, &finger(0, 1, 8.), &pos(8.), 8).unwrap();
+        touch(&mut s, 2., -1, 7, &finger(2, 2, 15.), &pos(15.), 0).unwrap();
+        assert!(!s.canvas().has_contact());
+        let batch = [finger(2, 3, 15.5), finger(2, 4, 16.)].concat();
+        touch(&mut s, 2., -1, 7, &batch, &pos(16.), 0).unwrap();
+        assert!(s.canvas().has_contact());
+        touch(&mut s, 2., -1, 7, &finger(1, 5, 30.), &[], 0).unwrap();
+        let points = s.canvas().strokes()[0].samples();
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[0].time, 1);
+        assert_eq!(points[1].pos, [7.75, 2.125]);
+        assert_eq!(points[1].pressure, Some(0.75));
+        assert_eq!(points[2].time, 4);
+        assert!(!s.canvas().has_contact());
     }
 
     #[test]
