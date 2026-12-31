@@ -145,12 +145,12 @@ public sealed partial class MainWindow
         if (!dragging && Math.Abs(p.X - dragStart.X) + Math.Abs(p.Y - dragStart.Y) < 5) return;
         dragging = true;
         double width = CanvasArea.ActualWidth, height = CanvasArea.ActualHeight;
-        // Keep the canvas stable until release, even when starting from a docked edge.
         double left = Math.Clamp(p.X - dragOffset.X, 0, Math.Max(0, width - FreeStrip.ActualWidth));
         double top = Math.Clamp(p.Y - dragOffset.Y, 0, Math.Max(0, height - FreeStrip.ActualHeight));
         prefs.X = left / Math.Max(1, width - FreeStrip.ActualWidth);
         prefs.Y = top / Math.Max(1, height - FreeStrip.ActualHeight);
-        FreeStrip.Margin = new Thickness(left, top, 0, 0);
+        FreePosition.X = left;
+        FreePosition.Y = top;
         UpdateFreeRegion();
         double[] distances = [24, p.X, width - p.X, p.Y, height - p.Y];
         dropEdge = DockNames[Array.IndexOf(distances, distances.Min())];
@@ -198,41 +198,26 @@ public sealed partial class MainWindow
         var h = FreeStrip.ActualHeight;
         var x = Math.Max(0, width - w) * prefs.X;
         var y = Math.Max(0, height - h) * prefs.Y;
-        var space = new Thickness(0);
-        if (show)
+        // Position after measurement. A left/top margin would constrain the next
+        // measure when a dock change rotates or expands the strip at an edge.
+        switch (prefs.Dock)
         {
-            switch (prefs.Dock)
-            {
-                case "Left": x = 0; space = new Thickness(w, 0, 0, 0); break;
-                case "Right": x = Math.Max(0, width - w); space = new Thickness(0, 0, w, 0); break;
-                case "Top": y = 0; space = new Thickness(0, h, 0, 0); break;
-                case "Bottom": y = Math.Max(0, height - h); space = new Thickness(0, 0, 0, h); break;
-            }
+            case "Left": x = 0; break;
+            case "Right": x = Math.Max(0, width - w); break;
+            case "Top": y = 0; break;
+            case "Bottom": y = Math.Max(0, height - h); break;
         }
-        FreeStrip.Margin = new Thickness(x, y, 0, 0);
-        if (!Host.Margin.Equals(space))
-        {
-            Host.Margin = space;
-            // Left → right and top → bottom change the origin without changing
-            // size. Dispatcher work can run before Arrange, so wait for layout.
-            Host.LayoutUpdated -= DockArranged;
-            Host.LayoutUpdated += DockArranged;
-        }
+        FreePosition.X = x;
+        FreePosition.Y = y;
         UpdateFreeRegion();
         if (EditBar.Visibility == Visibility.Visible) PlaceEditBar();
     }
 
-    private void DockArranged(object? sender, object args)
-    {
-        Host.LayoutUpdated -= DockArranged;
-        UpdateLayout();
-    }
-
     private void UpdateFreeRegion()
     {
-        if (FreeStrip.Visibility != Visibility.Visible || (!dragging && prefs.Dock != "Float"))
+        if (FreeStrip.Visibility != Visibility.Visible)
             SetOverlay(4, 0, 0, 0, 0);
-        else SetOverlay(4, FreeStrip.Margin.Left - Host.Margin.Left, FreeStrip.Margin.Top - Host.Margin.Top,
+        else SetOverlay(4, FreePosition.X, FreePosition.Y,
             FreeStrip.ActualWidth, FreeStrip.ActualHeight);
     }
 

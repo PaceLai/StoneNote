@@ -114,12 +114,17 @@ public sealed partial class MainWindow
         var y = editInfo[1] - h - 16;
         if (y < 6) y = editInfo[3] + 16;
         y = Math.Clamp(y, 6, Math.Max(6, Host.ActualHeight - h - 6));
-        if (prefs.Dock == "Float" && FreeStrip.Visibility == Visibility.Visible)
+        if (FreeStrip.Visibility == Visibility.Visible)
         {
-            var left = FreeStrip.Margin.Left;
-            var top = FreeStrip.Margin.Top;
+            var left = FreePosition.X;
+            var top = FreePosition.Y;
             if (x < left + FreeStrip.ActualWidth && x+w > left && y < top+FreeStrip.ActualHeight && y+h > top)
-                y = top >= h+12 ? top-h-6 : Math.Min(top+FreeStrip.ActualHeight+6, Math.Max(6, Host.ActualHeight-h-6));
+            {
+                if (prefs.Dock == "Right" && left >= w+12) x = left-w-6;
+                else if (prefs.Dock == "Left" && FreeStrip.ActualWidth+w+12 <= Host.ActualWidth)
+                    x = FreeStrip.ActualWidth+6;
+                else y = top >= h+12 ? top-h-6 : Math.Min(top+FreeStrip.ActualHeight+6, Math.Max(6, Host.ActualHeight-h-6));
+            }
         }
         Canvas.SetLeft(EditBar, x);
         Canvas.SetTop(EditBar, y);

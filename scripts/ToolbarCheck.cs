@@ -54,7 +54,7 @@ public sealed partial class MainWindow
             Button Find(string key)=>toolButtons.First(t=>t.Key==key).Button;
             void Invoke(string key)=>commands[key].Invoke(Find(key));
             Check(session!=0&&!failed,"render "+Warning.Text);
-            Log($"Top={TopStrip.ActualWidth} Host={Host.ActualWidth}x{Host.ActualHeight} Free={FreeStrip.ActualWidth}x{FreeStrip.ActualHeight}, margin={FreeStrip.Margin} overlay={string.Join(",",overlayBounds)}");
+            Log($"Top={TopStrip.ActualWidth} Host={Host.ActualWidth}x{Host.ActualHeight} Free={FreeStrip.ActualWidth}x{FreeStrip.ActualHeight}, position={FreePosition.X},{FreePosition.Y} overlay={string.Join(",",overlayBounds)}");
             var ink=FindWindowEx(WinRT.Interop.WindowNative.GetWindowHandle(this),0,null,"StoneNote Ink");
             Check(ink!=0,"ink hwnd");
             int Px(int v)=>(int)Math.Round(v*layout.Scale);
@@ -74,14 +74,23 @@ public sealed partial class MainWindow
             await Task.Delay(125);
             Check(Inside(Px(30),Px(25))&&!Inside(Px(150),Px(42))&&!Inside(overlayBounds[4]+8,overlayBounds[5]+9),"latest after resume");
             SetOverlay(0,0,0,0,0);
-            foreach(var dock in new[]{"Left","Right","Top","Bottom","Float"})
+            foreach(var dock in new[]{"Right","Left","Right","Top","Bottom","Right","Float"})
             {
+                prefs.X=1; prefs.Y=1;
                 prefs.Dock=dock;BuildToolbars();
                 await Task.Delay(220);
                 var pt=Host.TransformToVisual(Root).TransformPoint(default);
-                Log($"{dock} {Host.ActualWidth}x{Host.ActualHeight} host={pt} layout={layout.X}/{layout.Y} toolbar={FreeStrip.ActualWidth}x{FreeStrip.ActualHeight} margin={FreeStrip.Margin}");
+                Log($"{dock} {Host.ActualWidth}x{Host.ActualHeight} host={pt} layout={layout.X}/{layout.Y} toolbar={FreeStrip.ActualWidth}x{FreeStrip.ActualHeight} position={FreePosition.X},{FreePosition.Y}");
+                var strip=FreeStrip.TransformToVisual(Host).TransformPoint(default);
+                Check(Host.ActualWidth==CanvasArea.ActualWidth && Host.ActualHeight==CanvasArea.ActualHeight,"full canvas "+dock);
+                Check(!Inside(Px((int)strip.X+8),Px((int)strip.Y+8)),"toolbar hit region "+dock);
+                if(dock=="Right")
+                {
+                    Check(Math.Abs(strip.X+FreeStrip.ActualWidth-Host.ActualWidth)<1 && FreeStrip.ActualHeight>100,"right aligned");
+                    Check(Inside(Px((int)Host.ActualWidth-8),Px(8)),"exposed right edge accepts ink");
+                }
                 Check(Math.Abs(pt.X*layout.Scale-layout.X)<1 && Math.Abs(pt.Y*layout.Scale-layout.Y)<1, "origin "+dock);
-                Check(FreeStrip.ActualWidth>10 && FreeStrip.ActualHeight>10 && FreeStrip.Margin.Left+FreeStrip.ActualWidth<=CanvasArea.ActualWidth+1 && FreeStrip.Margin.Top+FreeStrip.ActualHeight<=CanvasArea.ActualHeight+1,"bounds "+dock);
+                Check(FreeStrip.ActualWidth>10 && FreeStrip.ActualHeight>10 && FreePosition.X+FreeStrip.ActualWidth<=CanvasArea.ActualWidth+1 && FreePosition.Y+FreeStrip.ActualHeight<=CanvasArea.ActualHeight+1,"bounds "+dock);
             }
             Invoke("Marker");SetWidthPreset(2);UseSwatch(2);Invoke("Pen");
             Check(!palette.Marker&&Math.Abs(ActiveWidth-12.6)<.01,"pen restored");
