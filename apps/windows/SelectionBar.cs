@@ -83,7 +83,7 @@ public sealed partial class MainWindow
             {
                 CloseEditPanels();
                 EditBar.Visibility = Visibility.Collapsed;
-                sn_edit_region(session, 0, 0, 0, 0);
+                SetOverlay(0, 0, 0, 0, 0);
             }
             return;
         }
@@ -114,10 +114,15 @@ public sealed partial class MainWindow
         var y = editInfo[1] - h - 16;
         if (y < 6) y = editInfo[3] + 16;
         y = Math.Clamp(y, 6, Math.Max(6, Host.ActualHeight - h - 6));
+        if (prefs.Dock == "Float" && FreeStrip.Visibility == Visibility.Visible)
+        {
+            var left = FreeStrip.Margin.Left;
+            var top = FreeStrip.Margin.Top;
+            if (x < left + FreeStrip.ActualWidth && x+w > left && y < top+FreeStrip.ActualHeight && y+h > top)
+                y = top >= h+12 ? top-h-6 : Math.Min(top+FreeStrip.ActualHeight+6, Math.Max(6, Host.ActualHeight-h-6));
+        }
         Canvas.SetLeft(EditBar, x);
         Canvas.SetTop(EditBar, y);
-        int Px(double v) => (int)Math.Round(v * layout.Scale);
-        // The transparent child HWND receives canvas input except for the actual XAML bar.
-        sn_edit_region(session, Px(x), Px(y), Px(x + w), Px(y + h));
+        SetOverlay(0, x, y, w, h);
     }
 }

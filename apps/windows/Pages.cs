@@ -19,6 +19,7 @@ public sealed partial class MainWindow
         sn_page_info(session, out var next);
         if (next.Count == 0 || next.Equals(page)) return;
         page = next;
+        RefreshToolbarState();
         Disarm();
         PageNumber.Text = (page.Index + 1).ToString();
         PageTotal.Text = $"/ {page.Count}";

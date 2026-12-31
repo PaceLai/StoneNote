@@ -593,11 +593,10 @@ extern "C" fn sn_edit_info(s: &Session, out: &mut [f64; 6]) {
     *out = s.edit.edit_info();
 }
 #[unsafe(no_mangle)]
-extern "C" fn sn_edit_region(s: &mut Session, left: i32, top: i32, right: i32, bottom: i32) {
-    let rect = (left < right && top < bottom).then_some([left, top, right, bottom]);
-    if !s.input_suspended {
-        s.input.set_exclusion(s.area, rect);
-    }
+extern "C" fn sn_overlay_regions(s: &mut Session, bounds: &[[i32; 4]; 2]) {
+    let rects = bounds.map(|[l, t, r, b]| (l < r && t < b).then_some([l, t, r, b]));
+    s.input
+        .set_exclusions((!s.input_suspended).then_some(s.area), rects);
 }
 #[unsafe(no_mangle)]
 extern "C" fn sn_stats(s: &Session, out: *mut u16) {

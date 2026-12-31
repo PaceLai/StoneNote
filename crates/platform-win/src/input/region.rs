@@ -23,12 +23,15 @@ impl Drop for OwnedRegion {
     }
 }
 
-pub(super) fn apply(hwnd: HWND, [_, _, w, h]: Area, exclusion: Option<Area>) -> Result<()> {
-    let region = if let Some(rect) = exclusion {
+pub(super) fn apply(hwnd: HWND, [_, _, w, h]: Area, exclusion: [Option<Area>; 2]) -> Result<()> {
+    let region = if exclusion != [None; 2] {
         let full = OwnedRegion::rect([0, 0, w, h])?;
-        let cut = OwnedRegion::rect(rect)?;
-        if unsafe { CombineRgn(Some(full.0), Some(full.0), Some(cut.0), RGN_DIFF) } == RGN_ERROR {
-            return Err(Error::from_thread());
+        for rect in exclusion.into_iter().flatten() {
+            let cut = OwnedRegion::rect(rect)?;
+            if unsafe { CombineRgn(Some(full.0), Some(full.0), Some(cut.0), RGN_DIFF) } == RGN_ERROR
+            {
+                return Err(Error::from_thread());
+            }
         }
         Some(full)
     } else {

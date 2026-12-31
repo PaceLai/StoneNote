@@ -36,7 +36,7 @@ public sealed partial class MainWindow
     private void Clip(ClipAction action, double x = double.NaN, double y = double.NaN)
     {
         bool writing = action is ClipAction.Copy or ClipAction.Cut;
-        if (writing && (!selecting || !DeleteSelection.IsEnabled)) return;
+        if (writing && (!selecting || (SelectionOptions >> 7) == 0)) return;
         if (closed || session == 0 || dialogOpen) return;
         if (fileBusy)
         {

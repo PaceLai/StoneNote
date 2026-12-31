@@ -4,7 +4,7 @@ use super::Session;
 #[unsafe(no_mangle)]
 extern "C" fn sn_probe_region(s: &mut Session, left: i32, top: i32, right: i32, bottom: i32) {
     let rect = (left < right && top < bottom).then_some([left, top, right, bottom]);
-    s.input.set_exclusion(s.area, rect);
+    s.input.set_exclusions(Some(s.area), [rect, None]);
 }
 
 #[repr(C)]

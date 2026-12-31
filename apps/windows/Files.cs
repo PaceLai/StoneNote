@@ -34,18 +34,9 @@ public sealed partial class MainWindow
         var key = (CurrentSlot, paths[CurrentSlot], modified);
         if (key == displayedFile) return;
         displayedFile = key;
+        if (prefs.ShowStatus) RefreshPresets();
         Title = $"{(modified ? "*" : "")}{NameOf(CurrentSlot)}  ·  {Kind(CurrentSlot)}  ·  StoneNote 0.0.9";
     }
-
-    private void ToggleFiles(object sender, RoutedEventArgs args)
-    {
-        FileBar.Visibility = FileBar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        Root.Focus(FocusState.Programmatic);
-    }
-
-    private void OpenClick(object sender, RoutedEventArgs args) => OpenFile();
-    private void SaveClick(object sender, RoutedEventArgs args) => SaveFile(false);
-    private void SaveAsClick(object sender, RoutedEventArgs args) => SaveFile(true);
 
     private Task<ContentDialogResult> Ask(int slot, string action) =>
         ShowFileDialog("要保存更改吗？",
@@ -53,7 +44,7 @@ public sealed partial class MainWindow
             "保存", "不保存");
 
     private async Task<ContentDialogResult> ShowFileDialog(string title, string message,
-        string primary = "", string secondary = "", string close = "取消")
+        string primary = "", string secondary = "", string close = "取消", bool defaultClose = false)
     {
         var dialog = new ContentDialog
         {
@@ -63,7 +54,7 @@ public sealed partial class MainWindow
             PrimaryButtonText = primary,
             SecondaryButtonText = secondary,
             CloseButtonText = primary.Length == 0 ? "确定" : close,
-            DefaultButton = primary.Length == 0 ? ContentDialogButton.Close : ContentDialogButton.Primary
+            DefaultButton = defaultClose || primary.Length == 0 ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
         return await ShowModal(dialog);
     }
@@ -99,8 +90,7 @@ public sealed partial class MainWindow
     {
         if (closed || fileBusy || session == 0) return;
         fileBusy = true;
-        FileButton.IsEnabled = false;
-        FileBar.Visibility = Visibility.Collapsed;
+        CloseToolPopup();
         Disarm();
         try
         {
@@ -128,7 +118,6 @@ public sealed partial class MainWindow
             fileBusy = false;
             if (!closed)
             {
-                FileButton.IsEnabled = true;
                 if (closePending)
                 {
                     closePending = false;

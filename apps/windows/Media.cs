@@ -11,7 +11,6 @@ namespace StoneNote;
 
 public sealed partial class MainWindow
 {
-    private void SelectClick(object sender, RoutedEventArgs args) => Tick(Command.SelectObject);
     private void RaiseClick(object sender, RoutedEventArgs args) => Tick(Command.Raise);
     private void LowerClick(object sender, RoutedEventArgs args) => Tick(Command.Lower);
     private void RotateClick(object sender, RoutedEventArgs args) => Tick(Command.Rotate);
@@ -22,29 +21,50 @@ public sealed partial class MainWindow
     private static readonly string[] Operations = ["替换选择", "添加选择", "减少选择"];
     private static readonly string[] Filters = ["笔迹", "图片", "PDF 对象"];
     private int SelectionOptions => (int)(objectState ?? 0) >> 9;
-    private void SelectionMenu(object sender, RoutedEventArgs args) =>
-        ShowSelectionMenu((Button)sender, Modes, Command.Pick, 1 << (SelectionOptions & 3));
-    private void OperationMenu(object sender, RoutedEventArgs args) =>
-        ShowSelectionMenu((Button)sender, Operations, Command.Replace, 1 << ((SelectionOptions >> 2) & 3));
-    private void FilterMenu(object sender, RoutedEventArgs args) =>
-        ShowSelectionMenu((Button)sender, Filters, Command.FilterInk, (SelectionOptions >> 4) & 7);
+    private bool selectionConfigured;
+    private int CurrentMode => selectionConfigured ? SelectionOptions & 3 : 2;
+
+    private void StartSelection()
+    {
+        if (!selectionConfigured)
+        {
+            selectionConfigured = true;
+            Tick(Command.Lasso);
+        }
+        else Tick(Command.SelectObject);
+    }
+
     private void DeselectClick(object sender, RoutedEventArgs args) => Tick(Command.Deselect);
 
-    private void ShowSelectionMenu(Button anchor, string[] names, Command first, int mask)
+    private void SelectionMenu(object sender, RoutedEventArgs args)
     {
-        var menu = new MenuFlyout();
-        for (var i = 0; i < names.Length; ++i)
+        var menu = new MenuFlyout { ShouldConstrainToRootBounds = false };
+        void Group(string[] names, Command first, int mask)
         {
-            var command = first + i;
-            var item = new ToggleMenuFlyoutItem {
-                Text = names[i], IsChecked = (mask & (1 << i)) != 0,
-                IsEnabled = first != Command.FilterInk || mask != (1 << i)
-            };
-            item.Click += (_, _) => Tick(command);
-            menu.Items.Add(item);
+            if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
+            for (var i = 0; i < names.Length; ++i)
+            {
+                var command = first + i;
+                var item = new ToggleMenuFlyoutItem {
+                    Text = names[i], IsChecked = (mask & (1 << i)) != 0,
+                    IsEnabled = first != Command.FilterInk || mask != (1 << i)
+                };
+                item.Click += (_, _) =>
+                {
+                    if (!selectionConfigured && first != Command.Pick) StartSelection();
+                    selectionConfigured = true;
+                    Tick(command);
+                };
+                menu.Items.Add(item);
+            }
         }
-        menu.ShowAt(anchor);
+        Group(Modes, Command.Pick, 1 << CurrentMode);
+        Group(Operations, Command.Replace, 1 << ((SelectionOptions >> 2) & 3));
+        Group(Filters, Command.FilterInk, (SelectionOptions >> 4) & 7);
+        if (selecting) MenuAction(menu, "返回书写", () => SelectTool(false));
+        menu.ShowAt((Button)sender);
     }
+
     private void UpdateObjectTools(FrameFlags flags)
     {
         flags &= FrameFlags.Selecting | FrameFlags.Selected | FrameFlags.IncompleteMedia | (FrameFlags)0x7ffffe00;
@@ -55,34 +75,14 @@ public sealed partial class MainWindow
         {
             selecting = active;
             Disarm();
-            var green = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 222, 238, 234));
-            var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            SelectButton.Background = active ? green : clear;
-            PenButton.Background = !active && !erasing ? green : clear;
-            EraserButton.Background = !active && erasing ? green : clear;
-            ObjectBar.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         }
         var selected = (flags & FrameFlags.Selected) != 0;
-        var options = SelectionOptions;
-        var count = options >> 7;
-        var mode = options & 3;
-        var mask = (options >> 4) & 7;
-        SelectionMode.Content = Modes[mode] + "  ▾";
-        SelectionOperation.Content = Operations[(options >> 2) & 3] + "  ▾";
-        SelectionFilter.Content = (mask == 7 ? "全部类型" : mask switch {
-            1 => "仅笔迹", 2 => "仅图片", 4 => "仅 PDF", 3 => "笔迹和图片", 5 => "笔迹和 PDF", _ => "图片和 PDF"
-        }) + "  ▾";
-        SelectionCount.Text = count == 0 ? (mode == 0 ? "点击选择" : "完整圈住元素")
-            : $"已选 {count}{(count == 32767 ? "+" : "")} 项";
+        var count = SelectionOptions >> 7;
+        SelectionCount.Content = $"{count}{(count == 32767 ? "+" : "")} 项 ▾";
         ObjectActions.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-        ClearSelection.IsEnabled = DeleteSelection.IsEnabled = count != 0;
         var warning = (flags & FrameFlags.IncompleteMedia) != 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (MediaWarning.Visibility != warning)
-        {
-            MediaWarning.Visibility = warning;
-            ToolTipService.SetToolTip(FileButton, warning == Visibility.Visible
-                ? "部分图片或 PDF 未能完整显示。请检查文件或缩小视图。" : "文件");
-        }
+        MediaWarning.Visibility = warning;
+        RefreshToolbarState();
     }
 
     private void ImportClick(object sender, RoutedEventArgs args) => RunFileCommand(async () =>

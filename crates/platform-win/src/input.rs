@@ -252,7 +252,7 @@ fn place(h: HWND, [x, y, w, hg]: Area) -> windows::core::Result<()> {
 struct Placement {
     area: Area,
     // Child-local physical pixels, [left, top, right, bottom).
-    exclusion: Option<Area>,
+    exclusion: [Option<Area>; 2],
 }
 
 fn run(
@@ -291,7 +291,7 @@ fn run(
         place(h, area)?;
         let mut current = Some(Placement {
             area,
-            exclusion: None,
+            exclusion: [None; 2],
         });
         emit(now(), Event::Ready(GetCurrentThreadId()));
         let mut msg = MSG::default();
@@ -317,8 +317,8 @@ fn run(
                     match next {
                         Some(p) => {
                             let moved = current.map(|v| v.area) != Some(p.area);
-                            let old_cutout = current.and_then(|v| v.exclusion);
-                            if old_cutout != p.exclusion || (moved && p.exclusion.is_some()) {
+                            let old_cutout = current.map(|v| v.exclusion).unwrap_or_default();
+                            if old_cutout != p.exclusion || (moved && p.exclusion != [None; 2]) {
                                 region::apply(h, p.area, p.exclusion)?;
                             }
                             if moved {
@@ -337,9 +337,9 @@ fn run(
                             }
                             let _ = ShowWindow(h, SW_HIDE);
                             if let Some(p) = current
-                                && p.exclusion.is_some()
+                                && p.exclusion != [None; 2]
                             {
-                                region::apply(h, p.area, None)?;
+                                region::apply(h, p.area, [None; 2])?;
                             }
                         }
                     }
@@ -358,7 +358,7 @@ fn run(
 pub struct Input {
     pub rx: Receiver<Packet>,
     layout: Sender<Option<Placement>>,
-    exclusion: Option<Area>,
+    exclusion: [Option<Area>; 2],
     tid: u32,
 }
 impl Input {
@@ -390,7 +390,7 @@ impl Input {
         Ok(Self {
             rx,
             layout,
-            exclusion: None,
+            exclusion: [None; 2],
             tid: wait.recv().map_err(|e| e.to_string())?,
         })
     }
@@ -399,11 +399,14 @@ impl Input {
             let _ = PostThreadMessageW(self.tid, PREVIEW, WPARAM(enabled as usize), LPARAM(0));
         }
     }
-    /// Exclude a host control without moving the canvas or changing its origin.
-    pub fn set_exclusion(&mut self, area: Area, exclusion: Option<Area>) {
+    /// The two independent XAML bars must leave the gap between them writable.
+    /// While a dialog is open only cache the next cutouts for set_area on resume.
+    pub fn set_exclusions(&mut self, area: Option<Area>, exclusion: [Option<Area>; 2]) {
         if self.exclusion != exclusion {
             self.exclusion = exclusion;
-            self.set_area(Some(area));
+            if area.is_some() {
+                self.set_area(area);
+            }
         }
     }
     pub fn set_area(&self, area: Option<Area>) {

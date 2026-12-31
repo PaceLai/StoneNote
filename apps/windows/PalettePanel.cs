@@ -27,7 +27,6 @@ public sealed partial class MainWindow
         {
             var (name, rgb) = PenPalette.Common[i];
             void Pick() => ChooseColor(rgb);
-            if (i < 5) AddSwatch(QuickColors, rgb, name, Pick);
             AddSwatch(CommonColors, rgb, name, Pick);
         }
         BuildCustomColors();
@@ -71,7 +70,7 @@ public sealed partial class MainWindow
 
     private void BuildCustomColors()
     {
-        int permanent = QuickColors.Children.Count + CommonColors.Children.Count;
+        int permanent = CommonColors.Children.Count;
         swatches.RemoveRange(permanent, swatches.Count - permanent);
         CustomColors.Children.Clear();
         for (int i = 0; i < palette.SlotCount; i++)
@@ -89,17 +88,13 @@ public sealed partial class MainWindow
     private void RefreshColor()
     {
         var paint = palette.Current;
-        string mode = palette.Marker ? "荧光" : "普通";
-        ColorSummary.Text = $"{mode} {paint.Percent}%";
         ColorCode.Text = $"#{paint.Rgb:X6}";
         BlendHint.Text = palette.Marker ? "正片叠底，保留底下的黑色笔迹" : "普通叠色，后写的颜色覆盖在上方";
-        ColorChip.Background = PreviewChip.Background = new SolidColorBrush(ToColor(paint.Rgb));
+        PreviewChip.Background = new SolidColorBrush(ToColor(paint.Rgb));
         PreviewChip.Opacity = paint.Percent / 100.0;
         OpacityLabel.Text = $"{paint.Percent}%";
         InkOpacity.Value = paint.Percent;
-        string name = $"墨色  {ColorCode.Text}  {ColorSummary.Text}";
-        ToolTipService.SetToolTip(PaletteButton, name);
-        AutomationProperties.SetName(PaletteButton, name);
+        RefreshToolbarState();
         foreach (var (ring, rgb) in swatches)
             ring.BorderBrush = paint.Rgb == rgb ? selection : null;
     }
@@ -121,16 +116,7 @@ public sealed partial class MainWindow
 
     private void BlendClick(object sender, RoutedEventArgs args)
     {
-        palette.Marker = MarkerInk.IsChecked == true;
-        ApplyColor();
-    }
-
-    private void TogglePalette(object sender, RoutedEventArgs args) => ToggleSettings(PalettePanel);
-
-    private void ClosePalette()
-    {
-        EndColorEdit();
-        PalettePanel.Visibility = Visibility.Collapsed;
+        UsePen(MarkerInk.IsChecked == true);
     }
 
     private void EditColorsClick(object sender, RoutedEventArgs args) => SetSlotEditing(!editingSlots);

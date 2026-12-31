@@ -77,8 +77,7 @@ public sealed partial class MainWindow
         PenControls.Visibility = pen ? Visibility.Visible : Visibility.Collapsed;
         FixedControls.Visibility = pen ? Visibility.Collapsed : Visibility.Visible;
         GammaControls.Visibility = PressureChoice.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
-        GeometryName.Text = GeometryChoice.SelectedIndex == 1 ? "外公切线" : "投影基准";
-        BrushName.Text = pen ? "压感测试笔" : "等宽笔";
+        RefreshPresets();
         LightText.Text = LightWidth.Value.ToString("0.0");
         HeavyText.Text = HeavyWidth.Value.ToString("0.0");
         FixedText.Text = FixedWidth.Value.ToString("0.0");
@@ -133,16 +132,12 @@ public sealed partial class MainWindow
     private void SwitchGeometry() => GeometryChoice.SelectedIndex = 1 - GeometryChoice.SelectedIndex;
 
     private void ToggleInkPanel(object sender, RoutedEventArgs args) => ToggleSettings(InkPanel);
-    private void ToggleBrushPanel(object sender, RoutedEventArgs args) => ToggleSettings(BrushPanel);
-
     private void ToggleSettings(FrameworkElement panel)
     {
         statsTimer.Stop();
         Diagnostics.Visibility = Visibility.Collapsed;
         var open = panel.Visibility != Visibility.Visible;
-        ClosePalette();
-        if (open && panel == PalettePanel) PalettePanel.Visibility = Visibility.Visible;
+        CloseToolPopup();
         InkPanel.Visibility = open && panel == InkPanel ? Visibility.Visible : Visibility.Collapsed;
-        BrushPanel.Visibility = open && panel == BrushPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 }

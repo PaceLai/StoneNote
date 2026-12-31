@@ -1,7 +1,4 @@
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Windows.System;
 using static StoneNote.Native;
 
@@ -19,15 +16,15 @@ public sealed partial class MainWindow
         Shortcut(VirtualKey.X, () => Clip(ClipAction.Cut), true);
         Shortcut(VirtualKey.V, () => Clip(ClipAction.Paste), true);
         Shortcut(VirtualKey.V, () => Clip(ClipAction.Image), true, true);
-        Shortcut(VirtualKey.V, () => Tick(Command.SelectObject));
+        Shortcut(VirtualKey.V, StartSelection);
         Shortcut(VirtualKey.Delete, () => { if (selecting) Tick(Command.RemoveObject); });
         Shortcut(VirtualKey.Escape, () => { if (selecting) SelectTool(false); });
         Shortcut(VirtualKey.B, () => SelectTool(false));
         Shortcut(VirtualKey.E, () => SelectTool(true));
         EraserSize.ValueChanged += (_, _) =>
         {
-            SizeLabel.Text = $"{EraserSize.Value:0}";
-            SizeHint.Text = $"{SizeLabel.Text} DIP · 不随画布缩放";
+            SizeHint.Text = $"直径 {EraserSize.Value:0} DIP · 不随画布缩放";
+            RefreshPresets();
             if (erasing && !selecting) Tick(eraser, steps: EraserSize.Value);
         };
     }
@@ -38,10 +35,6 @@ public sealed partial class MainWindow
         if (mode != eraser)
         {
             eraser = mode;
-            var label = mode == Command.AreaEraser ? "区域橡皮" : "整笔橡皮";
-            EraserLabel.Text = label;
-            ToolTipService.SetToolTip(EraserButton, label + "  E");
-            AutomationProperties.SetName(EraserButton, label);
             double previous = EraserSize.Value;
             EraserSize.Value = otherDiameter;
             otherDiameter = previous;
@@ -49,28 +42,16 @@ public sealed partial class MainWindow
             if (erasing && !selecting && previous == EraserSize.Value) Tick(eraser, steps: previous);
         }
         SelectTool(true);
+        RefreshPresets();
         Root.Focus(FocusState.Programmatic);
     }
-
-    private void ToggleSize(object sender, RoutedEventArgs args)
-    {
-        SizePanel.Visibility = SizePanel.Visibility == Visibility.Visible
-            ? Visibility.Collapsed : Visibility.Visible;
-        Root.Focus(FocusState.Programmatic);
-    }
-
-    private void PenClick(object sender, RoutedEventArgs args) => SelectTool(false);
-    private void EraserClick(object sender, RoutedEventArgs args) => SelectTool(true);
 
     private void SelectTool(bool erase)
     {
         if ((!selecting && erasing == erase) || session == 0 || failed) return;
         Disarm();
         erasing = erase;
-        var activeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 222, 238, 234));
-        var normal = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        PenButton.Background = erase ? normal : activeBrush;
-        EraserButton.Background = erase ? activeBrush : normal;
+        RefreshToolbarState();
         Tick(erase ? eraser : Command.Pen, steps: EraserSize.Value);
     }
 }

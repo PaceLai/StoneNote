@@ -6,6 +6,8 @@ namespace StoneNote;
 
 public partial class App : Application
 {
+    internal static string UserFolder => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StoneNote");
     private Window? window;
     public App()
     {

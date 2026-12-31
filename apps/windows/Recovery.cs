@@ -13,8 +13,7 @@ namespace StoneNote;
 public sealed partial class MainWindow
 {
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? recoveryTimer;
-    private readonly string recoveryRoot = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StoneNote", "Recovery");
+    private readonly string recoveryRoot = Path.Combine(App.UserFolder, "Recovery");
     private readonly string instanceId = Guid.NewGuid().ToString("N");
     private readonly bool[] hasLog = new bool[2];
     private FileStream? lease;

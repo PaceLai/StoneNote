@@ -73,7 +73,7 @@ internal static class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_edit_info(nint session, [Out] double[] info);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void sn_edit_region(nint session, int left, int top, int right, int bottom);
+    internal static extern void sn_overlay_regions(nint session, [In] int[] bounds);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_configure(nint session, in InkSettings settings, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]

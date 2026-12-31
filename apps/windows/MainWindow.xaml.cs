@@ -2,7 +2,6 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Windows.Foundation;
@@ -35,6 +34,7 @@ public sealed partial class MainWindow : Window
         SetupTools();
         SetupPalette();
         SetupFiles();
+        SetupToolbars();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
@@ -48,19 +48,7 @@ public sealed partial class MainWindow : Window
         };
         Root.SizeChanged += (_, _) =>
         {
-            PageModeButton.Visibility = Root.ActualWidth >= 540 ? Visibility.Visible : Visibility.Collapsed;
-            double width = Root.ActualWidth - 74 - (PageModeButton.Visibility == Visibility.Visible ? 37 : 0);
-            Hint.Visibility = width >= 1450 ? Visibility.Visible : Visibility.Collapsed;
-            GeometryGroup.Visibility = width >= 1260 ? Visibility.Visible : Visibility.Collapsed;
-            QuickColors.Visibility = width >= 1115 ? Visibility.Visible : Visibility.Collapsed;
-            ColorSummary.Visibility = width >= 950 ? Visibility.Visible : Visibility.Collapsed;
-            BrushName.Visibility = width >= 880 ? Visibility.Visible : Visibility.Collapsed;
-            EraserLabel.Visibility = BrushName.Visibility;
-            ZoomOutButton.Visibility = ZoomInButton.Visibility = width >= 730 ? Visibility.Visible : Visibility.Collapsed;
-            InkButtonLabel.Visibility = width >= 790 ? Visibility.Visible : Visibility.Collapsed;
-            ZoomDivider.Visibility = ResetZoomButton.Visibility = width >= 650 ? Visibility.Visible : Visibility.Collapsed;
-            InkButton.Visibility = DiagnosticsButton.Visibility = width >= 550 ? Visibility.Visible : Visibility.Collapsed;
-            PaletteDivider.Visibility = ActionDivider.Visibility = width >= 500 ? Visibility.Visible : Visibility.Collapsed;
+            FitTopStrip();
         };
         Host.Loaded += (_, _) =>
         {
@@ -96,8 +84,7 @@ public sealed partial class MainWindow : Window
         };
         Shortcut(VirtualKey.F7, SwitchCanvas);
         Shortcut(VirtualKey.F12, () => ToggleStats(this, null!));
-        Shortcut(VirtualKey.F11, () => AppWindow.SetPresenter(AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen
-            ? AppWindowPresenterKind.Default : AppWindowPresenterKind.FullScreen));
+        Shortcut(VirtualKey.F11, ToggleFullScreen);
         Shortcut(VirtualKey.Z, Undo, true);
         Shortcut(VirtualKey.Y, Redo, true);
         Shortcut(VirtualKey.Z, Redo, true, true);
@@ -192,6 +179,7 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex) { Fail(ex.Message); return; }
         }
+        UpdateFreeRegion();
         Tick(Command.Redraw);
     }
 
@@ -222,22 +210,21 @@ public sealed partial class MainWindow : Window
             if (isPaged != paged)
             {
                 paged = isPaged;
+                RefreshToolbarState();
                 PageBar.Visibility = paged ? Visibility.Visible : Visibility.Collapsed;
                 PageOptions.Visibility = Visibility.Collapsed;
                 RestoreAppearance();
-                PageModeButton.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(paged
-                    ? Windows.UI.Color.FromArgb(255, 222, 238, 234) : Microsoft.UI.Colors.Transparent);
-                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(PageModeButton, paged ? "返回无限画布  F7" : "切换到分页试写  F7");
-                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(ClearButton, paged ? "清空本页笔迹和自由对象，保留背景，可撤销" : "清空笔迹和自由对象，可撤销");
                 Disarm();
             }
             UpdateFileTitle((flags & FrameFlags.Modified) != 0);
             if (paged && (flags & FrameFlags.PageViewChanged) != 0) RefreshPageInfo();
-            bool canUndo = (flags & FrameFlags.CanUndo) != 0;
-            bool canRedo = (flags & FrameFlags.CanRedo) != 0;
-            if (UndoButton.IsEnabled != canUndo) UndoButton.IsEnabled = canUndo;
-            if (RedoButton.IsEnabled != canRedo) RedoButton.IsEnabled = canRedo;
-            if (zoom != lastZoom) { ZoomLabel.Text = $"{zoom * 100:0}%"; lastZoom = zoom; }
+            var enabled = flags & (FrameFlags.CanUndo | FrameFlags.CanRedo | FrameFlags.Selected);
+            if (toolbarFlags != enabled || zoom != lastZoom)
+            {
+                toolbarFlags = enabled;
+                lastZoom = zoom;
+                RefreshToolbarState();
+            }
             if (text[0] != 0 && Notice.Visibility != Visibility.Visible)
             {
                 Warning.Text = "笔输入异常  ·  " + Message();
@@ -264,32 +251,28 @@ public sealed partial class MainWindow : Window
         else
         {
             InkPanel.Visibility = Visibility.Collapsed;
-            BrushPanel.Visibility = Visibility.Collapsed;
-            ClosePalette();
+            CloseToolPopup();
             Diagnostics.Visibility = Visibility.Visible;
             RefreshStats();
             statsTimer.Start();
         }
     }
     private void SwitchCanvas() { Disarm(); Tick(Command.SwitchCanvas); }
-    private void PageModeClick(object sender, RoutedEventArgs args) => SwitchCanvas();
-    private void GeometryClick(object sender, RoutedEventArgs args) => SwitchGeometry();
     private void ZoomOut(object sender, RoutedEventArgs args) => Tick(Command.ZoomOut);
     private void ZoomIn(object sender, RoutedEventArgs args) => Tick(Command.ZoomIn);
     private void ResetZoom(object sender, RoutedEventArgs args) => Tick(Command.Reset);
     private void Undo() { Disarm(); Tick(Command.Undo); }
     private void Redo() { Disarm(); Tick(Command.Redo); }
-    private void UndoClick(object sender, RoutedEventArgs args) => Undo();
-    private void RedoClick(object sender, RoutedEventArgs args) => Redo();
     private void ResetStatsClick(object sender, RoutedEventArgs args)
     {
         Tick(Command.ResetStats);
         RefreshStats();
     }
-    private void Disarm() { confirmTimer.Stop(); ClearLabel.Text = "清空"; DeletePageButton.Content = "删除本页"; deleteArmed = false; }
-    private void ClearClick(object sender, RoutedEventArgs args)
+    private void Disarm() { confirmTimer.Stop(); DeletePageButton.Content = "删除本页"; deleteArmed = false; }
+    private void ConfirmClear() => RunFileCommand(async () =>
     {
-        if (confirmTimer.IsEnabled && !deleteArmed) { Disarm(); Tick(Command.Clear); }
-        else { Disarm(); ClearLabel.Text = paged ? "确认清页" : "确认清空"; confirmTimer.Start(); }
-    }
+        var answer = await ShowFileDialog(paged ? "清空本页？" : "清空画布？",
+            "移除笔迹和自由对象，保留纸张和背景。此操作可以撤销。", "清空", defaultClose: true);
+        if (answer == Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary) Tick(Command.Clear);
+    });
 }
