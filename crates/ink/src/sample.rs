@@ -1,7 +1,8 @@
 pub type Point = [f64; 2];
 
-/// Device-independent input before any stroke processing. World position
-/// is frozen at event time. Pressure is normalized, but never clamped here.
+/// Device-independent ink input before document pressure curves. World
+/// position is frozen at event time. Pressure includes optional dead-zone
+/// calibration but is not clamped here.
 /// The platform retains native coordinates, native pressure and batch metadata.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RawSample {

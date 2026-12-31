@@ -102,9 +102,22 @@ impl History {
         !self.redo.is_empty()
     }
 
-    pub fn appended(&mut self, page: usize, inverse: InkEdit) {
+    pub fn appended(&mut self, page: usize, mut inverse: InkEdit, resume: bool) {
         self.redo.clear();
         self.serial += 1;
+        // A pressure gap starts a new drawable segment, but the same undo
+        // step. Advance its serial even when two live segments have equal
+        // lengths so that a recovery checkpoint observes the new segment.
+        if resume
+            && let Some((serial, Step::Ink(previous, InkEdit::Ranges(ranges)))) =
+                self.undo.last_mut()
+            && *previous == page
+            && let InkEdit::Ranges(next) = &mut inverse
+        {
+            ranges.append(next);
+            *serial = self.serial;
+            return;
+        }
         self.undo.push((self.serial, Step::Ink(page, inverse)));
     }
 

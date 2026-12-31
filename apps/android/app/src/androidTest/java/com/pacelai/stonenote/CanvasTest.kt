@@ -451,6 +451,40 @@ class CanvasTest {
         error("Expected dark=$dark at ($x, $y)")
     }
 
+    @Test fun minimumWidthAffectsNewLightStrokesWithoutChangingFullPressure() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val model = ready(scenario)
+            val saved = model.bars.filter
+            try {
+                scenario.onActivity { a ->
+                    model.setFilter(saved.copy(enabled = false))
+                    val pen = Pen(a, a.canvas)
+                    fun line(y: Int, pressure: Float) {
+                        pen.send(MotionEvent.ACTION_DOWN, 20, y, pressure)
+                        pen.send(MotionEvent.ACTION_MOVE, 80, y, pressure)
+                        pen.send(MotionEvent.ACTION_UP, 80, y, 0f)
+                    }
+                    model.applyPreset(model.current.copy(minWidth = 2.0, width = 16.0))
+                    line(20, .05f)
+                    line(35, 1f)
+                    model.applyPreset(model.current.copy(minWidth = 12.0))
+                    line(55, .05f)
+                    line(70, 1f)
+                }
+                val image = awaitInk(scenario, 50, 70)
+                fun width(y: Int) = (-30..30).count {
+                    Color.red(image.getPixel(500, y * 5 + it)) < 160
+                }
+                assertTrue(width(20) > 0)
+                assertTrue(width(55) > width(20) * 2)
+                assertTrue(width(55) < width(70))
+                assertEquals(width(35).toDouble(), width(70).toDouble(), 2.0)
+            } finally {
+                scenario.onActivity { model.setFilter(saved) }
+            }
+        }
+    }
+
     @Test fun batchedMovesPreserveCornersAndPressureWithoutConnectingStrokes() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             ready(scenario)

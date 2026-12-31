@@ -15,7 +15,7 @@ internal object NativeInk {
     external fun open(surface: Surface, w: Int, h: Int, density: Double): Int
     external fun info(): String
     external fun reset(): Int
-    external fun edit(op: Int, argb: Int, width: Double, time: Long): Int
+    external fun edit(op: Int, argb: Int, width: Double, minWidth: Double, time: Long): Int
     external fun editInfo(buffer: ByteBuffer): Int
     external fun history(): Int
     external fun clipBegin(mode: Int, x: Double, y: Double): Int

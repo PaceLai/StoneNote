@@ -14,6 +14,46 @@ public sealed partial class MainWindow
     private double gammaValue = 1.6;
     // Coalesce slider events. Each application is atomic at a frame boundary.
     private readonly DispatcherTimer settingsTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    private readonly DispatcherTimer filterSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+
+    private void SetupPressureFilter()
+    {
+        FilterPressure.IsOn = prefs.FilterPressure;
+        DeadZone.Value = Math.Clamp(prefs.DeadZonePermille, 0, 500) / 10.0;
+        RemapPressure.IsChecked = prefs.RemapPressure;
+        UpdatePressureFilter();
+        FilterPressure.Toggled += (_, _) => UpdatePressureFilter();
+        DeadZone.ValueChanged += (_, _) => UpdatePressureFilter();
+        RemapPressure.Click += (_, _) => UpdatePressureFilter();
+        filterSaveTimer.Tick += (_, _) => FlushPressureFilter();
+    }
+
+    private void UpdatePressureFilter()
+    {
+        if (editing || closed) return;
+        prefs.FilterPressure = FilterPressure.IsOn;
+        prefs.DeadZonePermille = (int)Math.Round(DeadZone.Value * 10);
+        prefs.RemapPressure = RemapPressure.IsChecked == true;
+        DeadZoneText.Text = $"{prefs.DeadZonePermille / 10.0:0.0}%";
+        FilterControls.Visibility = prefs.FilterPressure ? Visibility.Visible : Visibility.Collapsed;
+        if (session == 0) return;
+        ApplyPressureFilter();
+        filterSaveTimer.Stop();
+        filterSaveTimer.Start();
+    }
+
+    private void ApplyPressureFilter()
+    {
+        if (sn_pressure_filter(session, prefs.FilterPressure ? prefs.DeadZonePermille : 0,
+            prefs.RemapPressure ? 1 : 0, text) < 0) Fail(Message());
+    }
+
+    private void FlushPressureFilter()
+    {
+        if (!filterSaveTimer.IsEnabled) return;
+        filterSaveTimer.Stop();
+        SaveToolbar();
+    }
 
     private void SetupInkPanel()
     {
@@ -125,7 +165,11 @@ public sealed partial class MainWindow
         gammaValue = 1.6;
         Exponent.Value = gammaValue;
         SmoothingEdges.IsOn = true;
+        FilterPressure.IsOn = false;
+        DeadZone.Value = 15;
+        RemapPressure.IsChecked = true;
         editing = false;
+        UpdatePressureFilter();
         SettingsChanged();
     }
 

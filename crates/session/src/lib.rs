@@ -15,7 +15,7 @@ use std::num::NonZeroU64;
 pub use stonenote_core::PointerAppearance;
 use stonenote_core::paper::{PaperScope, PaperStyle};
 use stonenote_core::{Canvas, PageFit, PageSize, Point, StrokeId, StrokeStyle, Tool};
-use stonenote_ink::{Geometry, Pressure};
+use stonenote_ink::{Geometry, Pressure, PressureFilter};
 pub use touch::TouchFrame;
 
 /// Captured before opening a native picker. Never redirect a pending
@@ -50,6 +50,7 @@ pub struct Session {
     bindings: PenBindings,
     last_eraser: Tool,
     input_mode: InputMode,
+    pressure_filter: PressureFilter,
     redraw: bool,
     selection: media::Selection,
     paper: paper::Picker,
@@ -75,6 +76,7 @@ impl Session {
             bindings: PenBindings::default(),
             last_eraser: Tool::StrokeEraser { diameter_dip: 20 },
             input_mode,
+            pressure_filter: PressureFilter::default(),
             redraw: true,
             selection: Default::default(),
             paper: Default::default(),
@@ -154,10 +156,20 @@ impl Session {
         self.hover(preview.then_some(pos));
     }
 
+    /// Global input preference. Hosts send zero when disabled. The canvas
+    /// latches this at contact start, independently of document appearance.
+    pub fn set_pressure_filter(&mut self, per_mille: u32, remap: bool) -> bool {
+        let Some(filter) = PressureFilter::new(per_mille, remap) else {
+            return false;
+        };
+        self.pressure_filter = filter;
+        true
+    }
+
     /// Low-level contact for already classified samples. Hosts use pointer().
     fn contact(
         &mut self,
-        id: u64,
+        pointer: Pointer,
         time: u64,
         pos: Point,
         pressure: Option<f64>,
@@ -168,7 +180,14 @@ impl Session {
         }
         self.point_at(pos, !pan);
         self.redraw = true;
-        self.current.canvas.contact(id, time, pos, pressure, pan)
+        let filter = if pointer.tool == PointerTool::Pen {
+            self.pressure_filter
+        } else {
+            PressureFilter::default()
+        };
+        self.current
+            .canvas
+            .contact_with_filter(pointer.id, time, pos, pressure, pan, filter)
     }
 
     pub fn cancel(&mut self) {

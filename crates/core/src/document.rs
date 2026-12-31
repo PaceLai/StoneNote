@@ -60,9 +60,19 @@ impl Document {
         self.contents[page].ink.strokes()
     }
 
-    pub fn begin_stroke(&mut self, page: usize, pos: Point, style: StrokeStyle, hz: u64) {
-        self.history
-            .appended(page, self.contents[page].ink.begin_stroke(pos, style, hz));
+    pub fn begin_stroke(
+        &mut self,
+        page: usize,
+        pos: Point,
+        style: StrokeStyle,
+        hz: u64,
+        resume: bool,
+    ) {
+        self.history.appended(
+            page,
+            self.contents[page].ink.begin_stroke(pos, style, hz),
+            resume,
+        );
     }
 
     #[inline]

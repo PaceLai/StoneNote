@@ -18,7 +18,7 @@ mod stroke;
 mod viewport;
 pub use layout::{Layout, PageRect, PageSize};
 pub use pages::PageFit;
-use stonenote_ink::{Brush, Geometry, Pressure, Sweep};
+use stonenote_ink::{Brush, Geometry, Pressure, PressureFilter, Sweep};
 pub use stonenote_ink::{Point, RawSample, Transform};
 pub use stroke::{Stroke, StrokeId};
 pub use viewport::View;
@@ -88,6 +88,20 @@ impl Default for Appearance {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InkPhase {
+    Waiting,
+    Writing,
+    Gap,
+}
+
+struct PenContact {
+    style: StrokeStyle,
+    hz: u64,
+    filter: PressureFilter,
+    phase: InkPhase,
+}
+
 #[derive(Default)]
 pub struct Canvas {
     pub view: View,
@@ -108,6 +122,7 @@ pub struct Canvas {
     last_erase: Option<(Point, View)>,
     suppressed: Option<u64>,
     active: Option<u64>,
+    pen: Option<PenContact>,
     pan: Option<(u64, Point)>,
 }
 impl Canvas {
@@ -221,6 +236,7 @@ impl Canvas {
 
     fn finish_contact(&mut self) {
         self.active = None;
+        self.pen = None;
         self.last_erase = None;
         self.document.finish();
     }
@@ -257,7 +273,10 @@ impl Canvas {
         self.active.is_some() || self.pan.is_some() || self.suppressed.is_some()
     }
     pub fn writing_page(&self) -> Option<usize> {
-        (self.active.is_some() && self.effective_tool() == Tool::Pen).then_some(self.target)
+        self.pen
+            .as_ref()
+            .is_some_and(|p| p.phase == InkPhase::Writing)
+            .then_some(self.target)
     }
     /// Document-local revision of non-append edits, including undo/redo.
     pub fn edit_revision(&self) -> u64 {
@@ -338,6 +357,17 @@ impl Canvas {
         pressure: Option<f64>,
         pan: bool,
     ) -> Option<StrokeId> {
+        self.contact_with_filter(id, time, p, pressure, pan, PressureFilter::default())
+    }
+    pub fn contact_with_filter(
+        &mut self,
+        id: u64,
+        time: u64,
+        p: Point,
+        mut pressure: Option<f64>,
+        pan: bool,
+        filter: PressureFilter,
+    ) -> Option<StrokeId> {
         if self.suppressed == Some(id) {
             return None;
         }
@@ -399,12 +429,31 @@ impl Canvas {
             world[1] - self.page_origin[1],
         ];
         if begin {
+            self.pen = Some(PenContact {
+                style: self.pen_style,
+                hz: self.clock.map_or(1_000_000_000, |v| v.get()),
+                filter,
+                phase: InkPhase::Waiting,
+            });
+        }
+        let pen = self.pen.as_mut().expect("active writing contact");
+        if matches!(pen.style.brush, Brush::PressurePen { .. })
+            && !pen.filter.accepts(&mut pressure)
+        {
+            if pen.phase == InkPhase::Writing {
+                pen.phase = InkPhase::Gap;
+            }
+            return None;
+        }
+        if pen.phase != InkPhase::Writing {
             self.document.begin_stroke(
                 self.target,
                 pos,
-                self.pen_style,
-                self.clock.map_or(1_000_000_000, |v| v.get()),
+                pen.style,
+                pen.hz,
+                pen.phase == InkPhase::Gap,
             );
+            pen.phase = InkPhase::Writing;
         }
         Some(self.document.write(
             self.target,

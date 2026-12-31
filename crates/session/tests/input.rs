@@ -228,6 +228,106 @@ fn sample(pointer: Pointer, phase: stonenote_session::Phase, x: f64) -> PointerS
 }
 
 #[test]
+fn pressure_filter_latches_across_gaps_and_undo_groups_the_contact() {
+    let mut s = editor();
+    assert!(s.set_pressure_filter(150, true));
+    assert!(!s.set_pressure_filter(501, false));
+    let at = |phase, x, p| PointerSample {
+        pressure: Some(p),
+        ..sample(PEN, phase, x)
+    };
+    assert!(s.pointer(at(Down, 0., 0.15)).is_none());
+    assert!(s.pointer(at(Move, 1., f64::from(0.15_f32))).is_none());
+    assert!(s.canvas().has_contact());
+    assert_eq!(s.canvas().writing_page(), None);
+    assert!(!s.canvas().is_modified());
+    let original = s.canvas().pen_style();
+    s.set_pen_style(stonenote_core::StrokeStyle {
+        rgb: [255; 3],
+        ..original
+    });
+    assert!(s.set_pressure_filter(0, false));
+    let first = s.pointer(at(Move, 10., 0.575)).unwrap();
+    assert_eq!(s.canvas().writing_page(), Some(0));
+    assert_eq!(s.pointer(at(Move, 30., 1.)), Some(first));
+    assert!(s.pointer(at(Move, 50., 0.1)).is_none());
+    assert_eq!(s.canvas().writing_page(), None);
+    assert!(s.canvas().has_contact());
+    let second = s.pointer(at(Move, 70., 0.575)).unwrap();
+    assert_ne!(first, second);
+    s.pointer(at(Move, 90., 0.));
+    s.pointer(at(Up, 100., 1.));
+    let ink = s.canvas().strokes();
+    assert_eq!(ink.len(), 2);
+    assert!(ink.iter().all(|stroke| stroke.style() == original));
+    assert_eq!(ink[0].samples().len(), 2);
+    assert_eq!(ink[0].samples()[0].pos, [10., 0.]);
+    assert!((ink[0].samples()[0].pressure.unwrap() - 0.5).abs() < 1e-12);
+    assert_eq!(ink[0].samples()[1].pressure, Some(1.));
+    assert_eq!(ink[1].point_count(), 1);
+    assert!(s.command(Command::Undo, 124, [200.; 2]));
+    assert_eq!(s.canvas().stroke_count(), 0);
+    assert!(s.set_pressure_filter(500, false));
+    s.pointer(at(Down, 1., 0.1));
+    s.pointer(at(Move, 2., 0.5));
+    s.pointer(at(Up, 3., 0.));
+    assert!(!s.canvas().is_modified() && !s.canvas().can_undo());
+    assert!(s.command(Command::Redo, 125, [200.; 2]));
+    assert_eq!(s.canvas().strokes()[1].id(), second);
+    // A zero-pressure eraser still works. The gap contains no hittable line.
+    s.set_tool(Tool::StrokeEraser { diameter_dip: 2 });
+    for x in [50., 70.] {
+        s.pointer(sample(PEN, Down, x));
+        s.pointer(sample(PEN, Up, x));
+        assert_eq!(s.canvas().stroke_count(), if x == 50. { 2 } else { 1 });
+    }
+    assert!(s.command(Command::Undo, 126, [200.; 2]));
+    assert_eq!(s.canvas().stroke_count(), 2);
+    s.set_tool(Tool::AreaEraser { diameter_dip: 2 });
+    s.pointer(sample(PEN, Down, 20.));
+    s.pointer(sample(PEN, Up, 20.));
+    assert_eq!(s.canvas().stroke_count(), 3);
+    assert!(s.command(Command::Undo, 127, [200.; 2]));
+    assert_eq!(s.canvas().strokes()[0].id(), first);
+}
+
+#[test]
+fn pressure_filter_bypasses_other_tools_missing_pressure_and_zero_threshold() {
+    let mut s = editor();
+    assert!(s.set_pressure_filter(150, false));
+    s.pointer(PointerSample {
+        pressure: Some(0.2),
+        ..sample(PEN, Down, 0.)
+    });
+    s.pointer(sample(PEN, Move, 1.));
+    s.pointer(sample(PEN, Cancel, 2.));
+    assert_eq!(s.canvas().strokes()[0].samples()[0].pressure, Some(0.2));
+    s.pointer(PointerSample {
+        pressure: None,
+        ..sample(PEN, Down, 2.)
+    });
+    s.pointer(sample(PEN, Up, 2.));
+    assert_eq!(s.canvas().strokes()[1].samples()[0].pressure, None);
+    s.pointer(sample(MOUSE, Down, 3.));
+    s.pointer(sample(MOUSE, Up, 3.));
+    s.set_input_mode(stonenote_session::InputMode::PenAndFinger);
+    s.pointer(sample(FINGER, Down, 4.));
+    s.pointer(sample(FINGER, Up, 4.));
+    let original = s.canvas().pen_style();
+    s.set_pen_style(stonenote_core::StrokeStyle {
+        brush: stonenote_ink::Brush::Fixed { width: 3. },
+        ..original
+    });
+    s.pointer(sample(PEN, Down, 5.));
+    s.pointer(sample(PEN, Up, 5.));
+    s.set_pen_style(original);
+    assert!(s.set_pressure_filter(0, true));
+    s.pointer(sample(PEN, Down, 6.));
+    s.pointer(sample(PEN, Up, 6.));
+    assert_eq!(s.canvas().stroke_count(), 6);
+}
+
+#[test]
 fn zero_pressure_is_contact_but_lift_only_updates_position() {
     let mut s = editor();
     s.pointer(sample(PEN, Down, 0.25));

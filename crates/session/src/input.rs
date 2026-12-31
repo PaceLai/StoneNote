@@ -256,7 +256,7 @@ impl Session {
                 && !s.pan
                 && self.canvas().is_erasing(p.id)
             {
-                self.contact(p.id, s.time, s.pos, None, false);
+                self.contact(p, s.time, s.pos, None, false);
             } else {
                 self.point_at(s.pos, !s.pan);
             }
@@ -308,12 +308,6 @@ impl Session {
             }
             return None;
         }
-        self.contact(
-            p.id,
-            s.time,
-            s.pos,
-            s.pressure,
-            s.pan || action == Action::Pan,
-        )
+        self.contact(p, s.time, s.pos, s.pressure, s.pan || action == Action::Pan)
     }
 }

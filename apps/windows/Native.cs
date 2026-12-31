@@ -79,6 +79,8 @@ internal static class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_configure(nint session, in InkSettings settings, [Out] ushort[] message);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sn_pressure_filter(nint session, int perMille, int remap, [Out] ushort[] message);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_page_info(nint session, out PageInfo info);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void sn_stats(nint session, [Out] ushort[] message);

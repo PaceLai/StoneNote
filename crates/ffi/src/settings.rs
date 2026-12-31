@@ -30,6 +30,21 @@ pub(super) fn set_pen_color(
     Ok(())
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn sn_pressure_filter(
+    s: &mut Session,
+    per_mille: u32,
+    remap: u32,
+    out: *mut u16,
+) -> i32 {
+    guard(out, -1, || {
+        if remap > 1 || !s.edit.set_pressure_filter(per_mille, remap != 0) {
+            return Err("压感过滤参数超出范围".into());
+        }
+        Ok(0)
+    })
+}
+
 // Matches Native.InkSettings. Validate the entire snapshot before applying it.
 #[repr(C)]
 #[derive(Clone, Copy)]

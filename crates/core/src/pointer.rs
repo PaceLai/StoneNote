@@ -36,7 +36,10 @@ impl Canvas {
         let stroke = self
             .writing_page()
             .and_then(|page| self.strokes_on(page).last());
-        let style = stroke.map_or_else(|| self.pen_style(), |s| s.style());
+        let style = self
+            .pen
+            .as_ref()
+            .map_or_else(|| self.pen_style(), |p| p.style);
         let (min, max) = match style.brush {
             Brush::Fixed { width } => (width, width),
             Brush::PressurePen { min, max } => (min, max),

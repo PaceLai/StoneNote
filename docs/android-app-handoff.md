@@ -9,7 +9,8 @@
 - [JNI](../crates/platform-android/src/bridge.rs) 在绘制线程管理 Session 和 Renderer。表面销毁时结束当前接触并释放 GPU 资源，重建后重新绘制原会话。
 - [文档栏](../apps/android/app/src/main/java/com/pacelai/stonenote/EditorBars.kt)常驻文件、画布、手指书写和布局入口。切换到分页时在同一行显示页面控件，窄屏将翻页、新增页和缩放收入页码旁的菜单。清空需确认且可撤销。
 - [双工具栏](../apps/android/app/src/main/java/com/pacelai/stonenote/ToolbarCommands.kt)共用命令与高亮。两种笔和两种橡皮的当前参数保存在会话中。点快捷色时，CanvasModel 根据共享会话返回的选区信息决定调用选区改色或应用书写预设。批量改色、改宽度与撤销仍由共享会话执行。
-- [自由栏](../apps/android/app/src/main/java/com/pacelai/stonenote/EditorLayout.kt)在平板宽窗口默认上方居中，手机和窄窗口默认下方居中。手柄位置按剩余可用距离保存，拖动中保持原视口，松手提交贴靠后按实际方向预留 56 dp。画布与选区栏共用预留后的坐标原点。选区栏只避让悬浮的自由栏，独立的控件之间仍是画布。
+- 压感笔独立设置最小和最大笔宽，范围均为 0.1～32 dp。调节时以正在操作的一端为准，保持最小值不大于最大值。三档粗细保存最大笔宽，切换时按当前比例调整最小笔宽并取到 0.1 dp。压感过滤先于文档压感映射执行。JNI 的 `NativeInk.edit` 在 `width` 和 `time` 之间传入 `minWidth`，两端必须配套构建。
+- [自由栏](../apps/android/app/src/main/java/com/pacelai/stonenote/EditorLayout.kt)在平板宽窗口默认上方居中，手机和窄窗口默认下方居中。手柄位置按剩余可用距离保存，拖动和四边贴靠都保持 SurfaceView 的位置和尺寸。选区栏按自由栏的实际位置避让，侧边贴靠时可横向滚动。只有拖动中的贴靠预览会标出目标边缘。
 - [自定义编辑器](../apps/android/app/src/main/java/com/pacelai/stonenote/ToolbarEditor.kt)维护两栏的共同草稿。应用后由 [ToolbarState](../apps/android/app/src/main/java/com/pacelai/stonenote/ToolbarState.kt) 写入本机 `toolbars-v1` 偏好，同时保存显隐、锁定、折叠、方向、贴靠和相对位置。长按替换的快捷色和三档粗细单独保存，布局和预设均不进入文档历史。
 - [PenRenderer](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/PenRenderer.kt) 负责笔尖按下时请求即时分发，复制系统样本和滑动阈值，在绘制线程串行提交输入和命令。长按菜单由 Android 界面识别并中断对应输入。[共享手势](../crates/session/src/touch.rs)处理手写笔优先、延迟落墨、单指平移、双指缩放和抬指后的导航，直接读取当前工具与输入模式。
 - [采样缓冲区](../apps/android/android-runtime/src/main/java/com/pacelai/stonenote/runtime/PointerBuffer.kt)与 [Rust 解码](../crates/platform-android/src/pen.rs)共用每行 32 字节的协议。笔与单指批次保留纳秒时钟、浮点坐标、原始压力和历史点。末字节的第 0、5、6 位分别表示倾斜有效、主键和副键。按钮状态仅来自当前事件。

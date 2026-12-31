@@ -52,6 +52,7 @@ struct Pressure {
     stroke: Option<StrokeId>,
     brush: Brush,
     latest: Option<(i32, (i32, i32), f64)>,
+    effective: Option<f64>,
     extrema: Option<(i32, i32)>,
 }
 impl Pressure {
@@ -62,6 +63,7 @@ impl Pressure {
             self.extrema = None;
         }
         self.latest = reading;
+        self.effective = stroke.samples().last().and_then(|s| s.pressure);
         if let Some((raw, _, _)) = reading {
             let (low, high) = self.extrema.unwrap_or((raw, raw));
             self.extrema = Some((low.min(raw), high.max(raw)));
@@ -77,12 +79,15 @@ impl Pressure {
             ..Default::default()
         };
         let mut result = match self.latest {
-            Some((raw, (min, max), p)) => format!(
-                "最近落墨    HID {raw}    ({min}–{max})\n原始 {:.2}%    映射 {:.2}%\n文档笔宽    {:.3}",
-                p * 100.0,
-                pipeline.pressure.map(Some(p)).unwrap_or_default() * 100.,
-                pipeline.width(Some(p))
-            ),
+            Some((raw, (min, max), p)) => {
+                let effective = self.effective.unwrap_or(p);
+                format!(
+                    "最近落墨    HID {raw}    ({min}–{max})\n原始 {:.2}%    映射 {:.2}%\n文档笔宽    {:.3}",
+                    p * 100.0,
+                    pipeline.pressure.map(Some(effective)).unwrap_or_default() * 100.,
+                    pipeline.width(Some(effective))
+                )
+            }
             None => format!(
                 "最近落墨    无有效压感    固定笔宽 {:.2}",
                 pipeline.width(None)
@@ -671,6 +676,18 @@ mod tests {
         assert_eq!(edit.cursor(), Some(raw.pos));
         assert_eq!(edit.canvas().strokes()[0].samples().len(), 1);
         assert!(!edit.canvas().has_contact());
+    }
+
+    #[test]
+    fn pressure_panel_uses_calibrated_ink_for_gamma_and_width() {
+        let mut c = Canvas::default();
+        let filter = stonenote_ink::PressureFilter::new(150, true).unwrap();
+        c.contact_with_filter(1, 1, [0.; 2], Some(0.575), false, filter);
+        let mut panel = Pressure::default();
+        panel.push(&c.strokes()[0], Some((575, (0, 1000), 0.575)));
+        let text = panel.summary(stonenote_ink::Pressure::Gamma(2.));
+        assert!(text.contains("原始 57.50%") && text.contains("映射 25.00%"));
+        assert!(text.contains("文档笔宽    3.600"));
     }
 
     #[test]

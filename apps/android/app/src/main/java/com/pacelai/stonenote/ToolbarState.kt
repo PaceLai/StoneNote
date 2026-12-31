@@ -51,8 +51,22 @@ private fun items(raw: String?, fallback: List<BarItem>): List<BarItem> {
         ?.takeIf { seen.isNotEmpty() } ?: fallback
 }
 
+internal data class PressureFilter(val enabled: Boolean, val perMille: Int, val remap: Boolean)
+
 internal class ToolbarState(context: Context) {
     private val prefs = context.getSharedPreferences("toolbars-v1", Context.MODE_PRIVATE)
+    var filter by mutableStateOf(with(prefs) {
+        PressureFilter(getBoolean("filterPressure", false),
+            getInt("deadZone", 150).coerceIn(0, 500), getBoolean("remapPressure", true))
+    })
+        private set
+
+    fun saveFilter(next: PressureFilter) {
+        filter = next
+        prefs.edit().putBoolean("filterPressure", next.enabled).putInt("deadZone", next.perMille)
+            .putBoolean("remapPressure", next.remap).apply()
+    }
+
     var layout by mutableStateOf(with(prefs) {
         BarLayout(
             fixed = items(getString("fixed", null), defaultFixed),
@@ -92,7 +106,13 @@ internal class ToolbarState(context: Context) {
         }
         defaults.mapIndexed { i, width ->
             prefs.getString("width-$tool-$i", null)?.toDoubleOrNull()
-                ?.takeIf { if (tool.eraser) it in 4.0..128.0 else it in 1.0..32.0 } ?: width
+                ?.takeIf {
+                    when (tool) {
+                        InkTool.Pen -> it in 0.1..32.0
+                        InkTool.Highlighter -> it in 1.0..32.0
+                        else -> it in 4.0..128.0
+                    }
+                } ?: width
         }
     })
 

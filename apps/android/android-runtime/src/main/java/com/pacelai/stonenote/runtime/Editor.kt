@@ -6,7 +6,8 @@ enum class InkTool(internal val code: Int) {
     val eraser get() = this == StrokeEraser || this == AreaEraser
 }
 
-data class InkPreset(val tool: InkTool, val argb: Int, val width: Double)
+/** The pressure pen uses both endpoints. Other tools only use width. */
+data class InkPreset(val tool: InkTool, val argb: Int, val width: Double, val minWidth: Double = 0.6)
 enum class Edit(internal val code: Int) { Undo(4), Redo(5), Clear(6), Select(30), Raise(31), Lower(32), Rotate(33), DeleteObject(34),
     Pick(35), Rectangle(36), Lasso(37), Replace(38), Add(39), Subtract(40),
     FilterInk(41), FilterImage(42), FilterPdf(43), Deselect(44),

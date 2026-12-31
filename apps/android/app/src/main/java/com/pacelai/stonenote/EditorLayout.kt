@@ -26,8 +26,6 @@ import kotlin.math.roundToInt
 
 private val thickness = 56.dp
 
-private fun BarLayout.inset(edge: Dock) = if (showFree && dock == edge) thickness else 0.dp
-
 @Composable
 internal fun EditorLayout(model: CanvasModel, modifier: Modifier, canvas: @Composable BoxScope.() -> Unit) {
     val layout = model.bars.layout
@@ -35,17 +33,11 @@ internal fun EditorLayout(model: CanvasModel, modifier: Modifier, canvas: @Compo
     Column(modifier) {
         if (preview) PaperPreviewHeader(model.paper, layout.showFixed) else DocumentBar(model)
         Box(Modifier.fillMaxSize().background(Color.White)) {
-            // Only committed docking changes the native viewport. Input and selection coordinates
-            // both start at the actual SurfaceView origin, even when only the dock side changes.
-            Box(Modifier.fillMaxSize().absolutePadding(
-                left = layout.inset(Dock.Left), right = layout.inset(Dock.Right),
-                top = layout.inset(Dock.Top), bottom = layout.inset(Dock.Bottom))) {
-                canvas()
-                if (!preview && model.status == null && (!layout.showFree || layout.dock != Dock.Free)) {
-                    SelectionOverlay(model)
-                }
+            // Docking moves only the overlay. The surface and its input origin stay fixed.
+            canvas()
+            if (!preview && model.status == null) {
+                if (layout.showFree) FloatingTools(model) else SelectionOverlay(model)
             }
-            if (!preview && model.status == null && layout.showFree) FloatingTools(model)
         }
     }
 }
@@ -99,7 +91,7 @@ private fun FloatingTools(model: CanvasModel) {
             IntOffset(raw.x.coerceIn(0, (bounds.width - size.width).coerceAtLeast(0)),
                 raw.y.coerceIn(0, (bounds.height - size.height).coerceAtLeast(0)))
         } ?: IntOffset(x, y)
-        if (layout.dock == Dock.Free) SelectionOverlay(model, origin, size)
+        SelectionOverlay(model, origin, size)
         drag?.let { DockPreview(it.dock) }
         val limit = if (vertical) Modifier.heightIn(max = extent) else Modifier.widthIn(max = extent)
         Surface(Modifier.absoluteOffset { origin }.then(limit).onSizeChanged { size = it }.testTag("free"),

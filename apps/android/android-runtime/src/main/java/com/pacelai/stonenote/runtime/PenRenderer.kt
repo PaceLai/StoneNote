@@ -102,17 +102,20 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
         publishHistory()
     }
 
-    fun select(preset: InkPreset) = edit(preset.tool.code, preset.argb, preset.width)
+    fun select(preset: InkPreset) = edit(preset.tool.code, preset.argb, preset.width, preset.minWidth)
     fun perform(action: Edit, value: Double = 0.0) = edit(action.code, width = value)
     fun fingerWriting(enabled: Boolean) {
         edit(if (enabled) 8 else 7)
     }
+    fun pressureFilter(perMille: Int, remap: Boolean) {
+        edit(9, perMille, if (remap) 1.0 else 0.0)
+    }
 
-    private fun edit(code: Int, argb: Int = 0, width: Double = 0.0) {
+    private fun edit(code: Int, argb: Int = 0, width: Double = 0.0, minWidth: Double = 0.0) {
         val time = SystemClock.uptimeNanos()
         handler.post {
             if (!open) return@post
-            val result = NativeInk.edit(code, argb, width, time)
+            val result = NativeInk.edit(code, argb, width, minWidth, time)
             if (result < 0) return@post fail(NativeInk.info())
             if (result > 0) schedule()
             if (code == Edit.Undo.code || code == Edit.Redo.code) publishPages()

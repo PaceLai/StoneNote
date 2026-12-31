@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
         SetupPalette();
         SetupFiles();
         SetupToolbars();
+        SetupPressureFilter();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1140, 780));
         Host.SizeChanged += (_, _) => UpdateLayout();
         Host.PointerWheelChanged += (_, args) =>
@@ -75,6 +76,7 @@ public sealed partial class MainWindow : Window
             statsTimer.Stop();
             retry.Stop();
             settingsTimer.Stop();
+            FlushPressureFilter();
             confirmTimer.Stop();
             if (session != 0)
             {
@@ -180,6 +182,7 @@ public sealed partial class MainWindow : Window
                 }
                 finally { Marshal.Release(native); }
                 if (session == 0) { Fail(Message()); return; }
+                ApplyPressureFilter();
                 InitPaper();
                 queue.TryEnqueue(StartRecovery);
             }

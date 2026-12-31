@@ -18,6 +18,38 @@ import org.junit.runner.RunWith
 class ToolbarTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun pressureFilterBlocksLightContactAndResumesInOneUndo() {
+        val model = compose.activity.editor
+        compose.waitUntil(20_000) { model.status == null && compose.activity.hasWindowFocus() }
+        val saved = model.bars.filter
+        try {
+            compose.runOnIdle { model.setFilter(PressureFilter(false, 150, true)) }
+            compose.onAllNodesWithContentDescription("压感笔").onFirst().performClick()
+            compose.onNodeWithText("压感过滤").performScrollTo().performClick()
+            compose.onNodeWithText("压感死区").assertExists()
+            compose.onNodeWithText("重新映射有效压力").performScrollTo().performClick()
+            assertEquals(PressureFilter(true, 150, false), ToolbarState(compose.activity).filter)
+            androidx.test.espresso.Espresso.pressBack()
+            compose.waitUntil(5_000) { compose.activity.hasWindowFocus() }
+            compose.runOnIdle {
+                val a = compose.activity
+                val pen = CanvasTest.Pen(a, a.window.decorView.allViews.filterIsInstance<SurfaceView>().single())
+                pen.send(MotionEvent.ACTION_DOWN, 10, 35, .1f)
+                pen.send(MotionEvent.ACTION_UP, 10, 35, 0f)
+                pen.send(MotionEvent.ACTION_DOWN, 20, 35, .1f)
+                pen.send(MotionEvent.ACTION_MOVE, 35, 35, .5f)
+                pen.send(MotionEvent.ACTION_MOVE, 45, 35, .1f)
+                pen.send(MotionEvent.ACTION_MOVE, 55, 35, .5f)
+                pen.send(MotionEvent.ACTION_UP, 55, 35, 0f)
+            }
+            compose.waitUntil(5_000) { model.history.canUndo }
+            compose.runOnIdle { model.renderer.perform(Edit.Undo) }
+            compose.waitUntil(5_000) { !model.history.canUndo && model.history.canRedo }
+        } finally {
+            compose.runOnIdle { model.setFilter(saved) }
+        }
+    }
+
     private fun compactPages() = compose.onAllNodesWithContentDescription("页面设置").fetchSemanticsNodes().isNotEmpty()
 
     private fun pageSettings() {
@@ -442,7 +474,37 @@ class ToolbarTest {
         }
     }
 
-    @Test fun dockingKeepsTheSurfaceAndControlsSeparate() {
+    @Test fun penWidthEndpointsAdjustIndependentlyAndFollowThePen() {
+        val model = compose.activity.editor
+        compose.waitUntil(20_000) { model.status == null && compose.activity.hasWindowFocus() }
+        val pen = compose.onNode(hasContentDescription("压感笔") and hasAnyAncestor(hasTestTag("fixed")))
+        fun set(label: String, value: Float) {
+            compose.onNodeWithContentDescription(label).performScrollTo().performSemanticsAction(
+                androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(value) }
+        }
+        fun checkWidths(min: Double, max: Double) = compose.runOnIdle {
+            assertEquals(min, model.current.minWidth, 0.0001)
+            assertEquals(max, model.current.width, 0.0001)
+        }
+        pen.performClick()
+        checkWidths(0.6, 12.6)
+        compose.onNodeWithContentDescription("增大最小笔宽").performClick()
+        checkWidths(0.7, 12.6)
+        set("最大笔宽", 8.5f)
+        checkWidths(0.7, 8.5)
+        set("最小笔宽", 10f)
+        checkWidths(10.0, 10.0)
+        set("最大笔宽", 4f)
+        checkWidths(4.0, 4.0)
+        set("最小笔宽", 2.0f)
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithContentDescription("荧光笔").performClick()
+        pen.performClick()
+        checkWidths(2.0, 4.0)
+        assertFalse(model.history.canUndo)
+    }
+
+    @Test fun dockingOverlaysAllEdgesWithoutChangingTheCanvas() {
         val m = compose.activity.editor
         compose.waitUntil(15_000) { m.status == null && compose.activity.hasWindowFocus() }
         val initial = m.bars.layout
@@ -469,13 +531,14 @@ class ToolbarTest {
                 compose.waitForIdle()
                 compose.waitUntil(6_000) { m.status == null && compose.activity.hasWindowFocus() }
                 handle.assertIsDisplayed()
-                val actual = bounds()
+                assertEquals(original, bounds())
+                val bar = compose.onNodeWithTag("free").fetchSemanticsNode().boundsInWindow
                 when (edge) {
-                    Dock.Left -> assertTrue(actual.left > original.left && actual.right == original.right)
-                    Dock.Right -> assertTrue(actual.right < original.right && actual.left == original.left)
-                    Dock.Top -> assertTrue(actual.top > original.top && actual.bottom == original.bottom)
-                    Dock.Bottom -> assertTrue(actual.bottom < original.bottom && actual.top == original.top)
-                    Dock.Free -> assertEquals(original, actual)
+                    Dock.Left -> assertEquals(original.left.toFloat(), bar.left, 1f)
+                    Dock.Right -> assertEquals(original.right.toFloat(), bar.right, 1f)
+                    Dock.Top -> assertEquals(original.top.toFloat(), bar.top, 1f)
+                    Dock.Bottom -> assertEquals(original.bottom.toFloat(), bar.bottom, 1f)
+                    Dock.Free -> assertTrue(bar.left > original.left && bar.top > original.top)
                 }
             }
             assertFalse(m.history.canUndo)

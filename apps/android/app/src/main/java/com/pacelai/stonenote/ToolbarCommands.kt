@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.sp
 import com.pacelai.stonenote.runtime.Edit
 import com.pacelai.stonenote.runtime.InkTool
 import com.pacelai.stonenote.runtime.PageAction
+import kotlin.math.roundToInt
 
 internal data class Slot(val item: BarItem, val index: Int = 0) {
     val length get() = if (item == BarItem.Divider) 9 else 48
@@ -243,7 +244,12 @@ private fun PresetButton(model: CanvasModel, slot: Slot, done: () -> Unit) {
     var confirm by remember(preset.tool) { mutableStateOf(false) }
     Box {
         Action(label, current, enabled, pin, if (selected) null else ({ confirm = true }), {
-            if (color) model.useColor(rgb) else model.applyPreset(preset.copy(width = width))
+            if (color) model.useColor(rgb)
+            else if (preset.tool == InkTool.Pen) {
+                // Like Windows, quick widths scale the entire pressure range.
+                val min = (10 * width * preset.minWidth / preset.width).roundToInt() / 10.0
+                model.applyPreset(preset.copy(width = width, minWidth = min.coerceIn(0.1, width)))
+            } else model.applyPreset(preset.copy(width = width))
             done()
         }) {
             val size = if (color) 20 else 5 + 4 * i

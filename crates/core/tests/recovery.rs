@@ -51,6 +51,40 @@ fn line(c: &mut Canvas, y: f64) {
 }
 
 #[test]
+fn pressure_gaps_survive_checkpoints_same_length_resume_and_v4_round_trip() {
+    let mut log = Log::new();
+    let mut c = Canvas::paged(&[PageSize::A4]).unwrap();
+    let filter = stonenote_ink::PressureFilter::new(150, true).unwrap();
+    let point = |c: &mut Canvas, x: u64, p| {
+        c.contact_with_filter(1, x, [x as f64, 20.], Some(p), false, filter);
+    };
+    point(&mut c, 5, 0.);
+    log.flush(&mut c);
+    point(&mut c, 10, 0.575);
+    log.flush(&mut c);
+    point(&mut c, 20, 0.01);
+    point(&mut c, 30, 0.575);
+    log.flush(&mut c);
+    assert_eq!(load(&log.0).unwrap().canvas.stroke_count(), 2);
+    point(&mut c, 40, 1.);
+    point(&mut c, 50, 0.);
+    log.flush(&mut c);
+    point(&mut c, 60, 1.);
+    c.end(1);
+    log.verify(&mut c);
+    let snapshot = bytes(&mut c);
+    let opened = Canvas::decode(&snapshot).unwrap();
+    assert_eq!(opened.stroke_count(), 3);
+    assert_eq!(opened.strokes()[1].samples(), c.strokes()[1].samples());
+    assert!(c.undo());
+    assert_eq!(c.stroke_count(), 0);
+    log.verify(&mut c);
+    assert!(c.redo());
+    log.verify(&mut c);
+    assert_eq!(bytes(&mut c), snapshot);
+}
+
+#[test]
 fn standalone_base_live_stroke_and_sparse_appends() {
     let mut log = Log::new();
     let mut c = Canvas::default();

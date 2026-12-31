@@ -99,7 +99,18 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
         renderer.fingerWriting(fingerWriting)
     }
 
+    internal fun setFilter(value: PressureFilter) {
+        bars.saveFilter(value)
+        applyFilter()
+    }
+
+    private fun applyFilter() {
+        val filter = bars.filter
+        renderer.pressureFilter(if (filter.enabled) filter.perMille else 0, filter.remap)
+    }
+
     private fun updateStatus() {
+        if (renderer.ready) applyFilter()
         status = renderer.error?.let { "画布加载失败\n$it" }
             ?: if (renderer.ready) null else "正在加载画布…"
     }

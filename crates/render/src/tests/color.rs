@@ -84,6 +84,44 @@ fn pixel(frame: &[u8], x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+fn pressure_gaps_remain_blank_with_live_and_cached_ink() {
+    let mut s = scene(TextureFormat::Rgba8Unorm);
+    let mut reference = Scene::new(s.device.clone(), s.queue.clone(), s.composite.format);
+    let mut c = Canvas::default();
+    c.set_pen_style(StrokeStyle {
+        brush: Brush::default(),
+        ..RED
+    });
+    let filter = stonenote_ink::PressureFilter::new(150, true).unwrap();
+    let point = |c: &mut Canvas, x: u64, p| {
+        c.contact_with_filter(1, x, [x as f64, 50.], Some(p), false, filter);
+    };
+    point(&mut c, 10, 0.1);
+    let blank = snapshot(&mut s, &c);
+    point(&mut c, 40, 1.);
+    point(&mut c, 80, 1.);
+    let first = snapshot(&mut s, &c);
+    point(&mut c, 100, 0.05);
+    assert_eq!(snapshot(&mut s, &c), first);
+    point(&mut c, 150, 1.);
+    point(&mut c, 180, 1.);
+    let live = compare(&mut s, &mut reference, &c, 1., [W, H]);
+    point(&mut c, 220, 0.);
+    c.end(1);
+    assert_eq!(snapshot(&mut s, &c), live);
+    for x in [10, 110, 220] {
+        assert_eq!(pixel(&live, x, 50), [255; 4]);
+    }
+    for x in [60, 160] {
+        assert_eq!(pixel(&live, x, 50), [255, 0, 0, 255]);
+    }
+    assert!(c.undo());
+    assert_eq!(snapshot(&mut s, &c), blank);
+    assert!(c.redo());
+    assert_eq!(snapshot(&mut s, &c), live);
+}
+
+#[test]
 fn document_order_rgb_only_edits_and_multiply_on_opaque_paper() {
     let mut s = scene(TextureFormat::Rgba8Unorm);
     let mut c = Canvas::default();

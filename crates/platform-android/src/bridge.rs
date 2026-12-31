@@ -319,6 +319,7 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_edit(
     op: i32,
     argb: i32,
     width: f64,
+    min_width: f64,
     time: i64,
 ) -> i32 {
     renderer(|r, session| {
@@ -326,9 +327,12 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_edit(
             0 | 1 if (0.1..=32.).contains(&width) => {
                 let [opacity, red, green, blue] = argb.to_be_bytes();
                 let (brush, blend) = if op == 0 {
+                    if !(0.1..=width).contains(&min_width) {
+                        return Err("Invalid minimum pen width".into());
+                    }
                     (
                         Brush::PressurePen {
-                            min: width / 21.,
+                            min: min_width,
                             max: width,
                         },
                         BlendMode::Normal,
@@ -362,6 +366,12 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_edit(
             }
             7 => session.set_input_mode(InputMode::PenOnly),
             8 => session.set_input_mode(InputMode::PenAndFinger),
+            // Global stylus dead zone in tenths of a percent, plus remap flag.
+            9 if matches!(width, 0. | 1.) => {
+                if !session.set_pressure_filter(argb as u32, width == 1.) {
+                    return Err("Invalid pressure dead zone".into());
+                }
+            }
             30 => session.set_selecting(true),
             35..=44 => session.selection_command(op),
             45..=52 => {

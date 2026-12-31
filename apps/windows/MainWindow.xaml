@@ -348,7 +348,22 @@
                                 <FontIcon Glyph="&#xE711;" FontSize="13"/>
                             </Button>
                         </Grid>
-                        <TextBlock Text="压感和几何算法随文档保存，抗锯齿对所有文档生效。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
+                        <Grid>
+                            <TextBlock Text="压感过滤" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <ToggleSwitch x:Name="FilterPressure" OffContent="" OnContent="" HorizontalAlignment="Right" MinWidth="0" AutomationProperties.Name="压感过滤"/>
+                        </Grid>
+                        <TextBlock Text="只影响之后的手写笔输入。笔压落入死区时暂停出墨，可减少起收笔飞尖。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
+                        <StackPanel x:Name="FilterControls" Spacing="4">
+                            <Grid>
+                                <TextBlock Text="压感死区" Foreground="#47595C"/>
+                                <TextBlock x:Name="DeadZoneText" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                            </Grid>
+                            <Slider x:Name="DeadZone" Minimum="0" Maximum="50" StepFrequency="0.1" Value="15" AutomationProperties.Name="压感死区百分比"/>
+                            <CheckBox x:Name="RemapPressure" Content="重新映射有效压力" IsChecked="True"/>
+                            <TextBlock Text="将超过死区的压力拉伸到完整笔宽范围。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
+                        </StackPanel>
+                        <Border Height="1" Background="#DFE4E5" Margin="0,4"/>
+                        <TextBlock Text="压感映射和几何算法随文档保存，压感过滤和抗锯齿对所有文档生效。" TextWrapping="Wrap" FontSize="12" Foreground="#526467"/>
                         <ComboBox Header="压感映射" x:Name="PressureChoice" SelectedIndex="0" HorizontalAlignment="Stretch">
                             <ComboBoxItem Content="线性"/>
                             <ComboBoxItem Content="Gamma 曲线"/>

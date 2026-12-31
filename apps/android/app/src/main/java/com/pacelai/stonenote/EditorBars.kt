@@ -218,27 +218,60 @@ internal fun SelectionOptions(model: CanvasModel, close: () -> Unit) {
 internal fun WidthSetting(model: CanvasModel) {
     val preset = model.current
     val tool = preset.tool
-    val title = when (tool) {
-        InkTool.Pen -> "最大笔宽"
-        InkTool.Highlighter -> "荧光笔宽度"
-        else -> "橡皮直径"
+    if (tool != InkTool.Pen) {
+        val title = if (tool.eraser) "橡皮直径" else "荧光笔宽度"
+        val range = if (tool.eraser) 4f..128f else 1f..32f
+        Setting(title, preset.width.toFloat(), range, "dp") {
+            model.applyPreset(preset.copy(width = it.roundToInt().toDouble()))
+        }
+        return
     }
-    val range = if (tool.eraser) 4f..128f else 1f..32f
-    Setting(title, preset.width.toFloat(), range, "dp") {
-        model.applyPreset(preset.copy(width = it.roundToInt().toDouble()))
+    Setting("最小笔宽", preset.minWidth.toFloat(), 0.1f..32f, "dp", fine = true) {
+        val min = (it * 10).roundToInt() / 10.0
+        model.applyPreset(preset.copy(minWidth = min, width = maxOf(min, preset.width)))
     }
+    Setting("最大笔宽", preset.width.toFloat(), 0.1f..32f, "dp", fine = true) {
+        val max = (it * 10).roundToInt() / 10.0
+        model.applyPreset(preset.copy(width = max, minWidth = minOf(max, preset.minWidth)))
+    }
+    val filter = model.bars.filter
+    HorizontalDivider(color = Edge)
+    DropdownMenuItem(text = { Text("压感过滤") },
+        trailingIcon = { Switch(filter.enabled, onCheckedChange = null) },
+        onClick = { model.setFilter(filter.copy(enabled = !filter.enabled)) })
+    if (filter.enabled) {
+        Text("低于或等于死区时暂停出墨，仅影响新笔迹。", color = Muted, fontSize = 12.sp,
+            modifier = Modifier.width(260.dp).padding(horizontal = 16.dp))
+        Setting("压感死区", filter.perMille / 10f, 0f..50f, "%") {
+            val value = (it * 10).roundToInt()
+            if (value != filter.perMille) model.setFilter(filter.copy(perMille = value))
+        }
+        DropdownMenuItem(text = { Text("重新映射有效压力") },
+            trailingIcon = { Checkbox(filter.remap, onCheckedChange = null) },
+            onClick = { model.setFilter(filter.copy(remap = !filter.remap)) })
+    }
+    HorizontalDivider(color = Edge)
 }
 
 @Composable
 private fun Setting(label: String, value: Float, range: ClosedFloatingPointRange<Float>,
-                    unit: String, changed: (Float) -> Unit) {
-    Column(Modifier.width(260.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    unit: String, fine: Boolean = false, changed: (Float) -> Unit) {
+    Column(Modifier.width(260.dp).padding(horizontal = 16.dp, vertical = if (fine) 0.dp else 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = Ink, fontSize = 14.sp)
             Spacer(Modifier.weight(1f))
+            if (fine) IconButton({ changed((value - .1f).coerceIn(range)) },
+                Modifier.semantics { contentDescription = "减小$label" }, enabled = value > range.start) {
+                Text("−", fontSize = 20.sp)
+            }
             Text(value.toString().removeSuffix(".0") + " $unit", color = Accent, fontSize = 14.sp)
+            if (fine) IconButton({ changed((value + .1f).coerceIn(range)) },
+                Modifier.semantics { contentDescription = "增大$label" }, enabled = value < range.endInclusive) {
+                Text("+", fontSize = 20.sp)
+            }
         }
-        Slider(value, changed, valueRange = range, colors = SliderDefaults.colors(
+        Slider(value, changed, modifier = Modifier.semantics { contentDescription = label },
+            valueRange = range, colors = SliderDefaults.colors(
             activeTrackColor = Accent, thumbColor = Accent, inactiveTrackColor = Edge))
     }
 }
@@ -303,7 +336,12 @@ internal fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime
     var size by remember { mutableStateOf(IntSize.Zero) }
     fun px(dip: Double) = ((dip - 10) * density).roundToInt()
     if (px(box.right) < 0 || px(box.left) > width || px(box.bottom) < 0 || px(box.top) > height) return
-    val x = px((box.left + box.right) / 2).coerceIn(size.width / 2, maxOf(size.width / 2, width - size.width / 2)) - size.width / 2
+    // A side dock can span nearly the full height. Constrain only the
+    // scrollable selection controls, keeping all geometry in canvas space.
+    val dock = model.bars.layout.dock
+    val left = if (dock == Dock.Left) main.width.coerceAtMost(width) else 0
+    val right = if (dock == Dock.Right) (width - main.width).coerceAtLeast(0) else width
+    val x = (px((box.left + box.right) / 2) - size.width / 2).coerceIn(left, maxOf(left, right - size.width))
     val gap = (16 * density).roundToInt()
     val maxY = (height - size.height).coerceAtLeast(0)
     val above = px(box.top) - gap - size.height
@@ -311,7 +349,8 @@ internal fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime
     val y = listOf(above, below, mainY + main.height + gap, mainY - size.height - gap, maxY, 0)
         .firstOrNull { it in 0..maxY && (mainX + main.width <= x || x + size.width <= mainX ||
             it + size.height <= mainY || it >= mainY + main.height) } ?: above.coerceIn(0, maxY)
-    Surface(modifier = Modifier.offset { IntOffset(x, y) }.onSizeChanged { size = it },
+    Surface(modifier = Modifier.absoluteOffset { IntOffset(x, y) }.widthIn(max = ((right - left) / density).dp)
+        .onSizeChanged { size = it },
         color = Color.White, contentColor = Accent, shadowElevation = 6.dp,
         border = androidx.compose.foundation.BorderStroke(1.dp, Edge), shape = RoundedCornerShape(16.dp)) {
         if (box.rotating) {

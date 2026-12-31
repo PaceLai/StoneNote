@@ -54,6 +54,16 @@ public sealed partial class MainWindow
             Button Find(string key)=>toolButtons.First(t=>t.Key==key).Button;
             void Invoke(string key)=>commands[key].Invoke(Find(key));
             Check(session!=0&&!failed,"render "+Warning.Text);
+            Check(!FilterPressure.IsOn && DeadZone.Value == 15 && RemapPressure.IsChecked == true,
+                "pressure filter defaults");
+            FilterPressure.IsOn = true;
+            DeadZone.Value = 17.3;
+            FlushPressureFilter();
+            var filterPrefs = System.Text.Json.JsonSerializer.Deserialize<ToolbarPreferences>(File.ReadAllText(toolbarFile))!;
+            Check(!failed && FilterControls.Visibility == Visibility.Visible && filterPrefs.FilterPressure
+                && filterPrefs.DeadZonePermille == 173 && filterPrefs.RemapPressure, "pressure filter preferences");
+            ResetInkSettings(this, null!);
+            Check(!FilterPressure.IsOn && DeadZone.Value == 15 && !failed, "pressure filter reset");
             Log($"Top={TopStrip.ActualWidth} Host={Host.ActualWidth}x{Host.ActualHeight} Free={FreeStrip.ActualWidth}x{FreeStrip.ActualHeight}, position={FreePosition.X},{FreePosition.Y} overlay={string.Join(",",overlayBounds)}");
             var ink=FindWindowEx(WinRT.Interop.WindowNative.GetWindowHandle(this),0,null,"StoneNote Ink");
             Check(ink!=0,"ink hwnd");

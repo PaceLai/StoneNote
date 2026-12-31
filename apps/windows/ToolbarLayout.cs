@@ -23,6 +23,9 @@ public sealed partial class MainWindow
         public double Y { get; set; } = .94;
         public bool ShowTop { get; set; } = true;
         public bool ShowFree { get; set; } = true;
+        public bool FilterPressure { get; set; }
+        public int DeadZonePermille { get; set; } = 150;
+        public bool RemapPressure { get; set; } = true;
         public bool ShowStatus { get; set; }
         public bool Vertical { get; set; }
         public bool Locked { get; set; }
