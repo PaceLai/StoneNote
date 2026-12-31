@@ -18,7 +18,7 @@ Windows 版使用 WinUI 3、Rust 和 wgpu DX12。无限画布与分页文档各�
 
 ## 手写笔侧键
 
-[Windows 适配](../crates/platform-win/src/input/pen.rs)逐点读取 `PEN_FLAG_BARREL`。[共享会话](../crates/session/src/input.rs)在接触开始时锁定临时擦除，渲染器按 `Canvas::effective_tool()` 绘制圆环。第二键保留驱动配置。复测时检查精确模式切换前后的接触、零压力与坐标变化，见[侧键记录](pen-side-buttons.md)。
+[Windows 适配](../crates/platform-win/src/input/pen.rs)逐点读取 `PEN_FLAG_BARREL` 和 `PEN_FLAG_ERASER`。[共享会话](../crates/session/src/input.rs)在接触开始时锁定临时擦除，渲染器按 `Canvas::effective_tool()` 绘制圆环。第二键保留驱动配置。复测时检查精确模式切换前后的接触、零压力与坐标变化，见[侧键记录](pen-side-buttons.md)。
 
 ## 从笔消息到像素
 

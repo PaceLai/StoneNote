@@ -101,6 +101,9 @@ impl Pressure {
 }
 #[derive(Default)]
 struct Metrics {
+    last_down: Option<(&'static str, &'static str, &'static str)>,
+    barrel_contacts: u64,
+    mouse_downs: u64,
     pressure: Pressure,
     thread: u32,
     callbacks: u64,
@@ -128,6 +131,7 @@ impl Metrics {
             return;
         }
         self.contacts += 1;
+        self.barrel_contacts += u64::from(s.barrel);
         self.modes[match s.mapping {
             Mapping::Hid => 0,
             Mapping::Himetric => 1,
@@ -266,7 +270,21 @@ impl Session {
                     for s in rows {
                         m.sample(&s);
                         let sample = pen_sample(&s, p.recv, pan);
-                        if edit.pointer(sample).is_some() {
+                        let wrote = edit.pointer(sample).is_some();
+                        if s.down && s.contact && !s.cancelled {
+                            m.last_down = Some((
+                                if s.barrel { "按下" } else { "未按" },
+                                if s.eraser { "橡皮端" } else { "笔尖" },
+                                if edit.canvas().is_erasing(sample.pointer.id) {
+                                    "擦除"
+                                } else if wrote {
+                                    "落墨"
+                                } else {
+                                    "未落墨"
+                                },
+                            ));
+                        }
+                        if wrote {
                             let reading = s
                                 .pressure
                                 .zip(s.range)
@@ -287,6 +305,7 @@ impl Session {
                 }
                 Event::Hover(pos) => edit.hover(pos),
                 Event::Mouse { pos, pan, down, up } => {
+                    m.mouse_downs += u64::from(down);
                     edit.pointer(PointerSample {
                         pointer: Pointer {
                             device: 0,
@@ -462,9 +481,15 @@ impl Session {
         let m = &self.stats;
         let media = self.gpu.scene.media_status();
         format!(
-            "{}  ·  DX12\nPointer Raw  ·  线程 {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n呈现    {}    媒体上传    {} B\n媒体纹理    {} B    待刷新    {}\n解码失败    {}    受限    {}\n读取错误    {}\n{}",
+            "{}  ·  DX12\nPointer Raw  ·  线程 {}\n{}\n侧键接触采样    {}    鼠标按下    {}\n\n{}\n\n接触采样    {:.1} Hz\n最近一秒    {} 帧\n回调    {}    展开    {}\n接触    {}    无压感    {}\nHID / HIMETRIC / 像素\n{}  /  {}  /  {}\n\nP50  /  P95  /  P99    (ms)\n采样间隔    {}\n入口延迟    {}\n队列等待    {}\n取样年龄    {}\nCPU 帧耗时    {}\n\n单帧最多    {} 批\n可见笔迹    {} / {}\n本帧新增    {} 段\n呈现    {}    媒体上传    {} B\n媒体纹理    {} B    待刷新    {}\n解码失败    {}    受限    {}\n读取错误    {}\n{}",
             self.gpu.adapter,
             m.thread,
+            match m.last_down {
+                Some((key, tip, action)) => format!("最近落笔    主侧键{key} · {tip} · {action}"),
+                None => "最近落笔    未收到笔按下事件".into(),
+            },
+            m.barrel_contacts,
+            m.mouse_downs,
             m.pressure.summary(self.edit.canvas().pressure()),
             m.rate(),
             m.fps(),
@@ -676,6 +701,56 @@ mod tests {
         assert_eq!(edit.cursor(), Some(raw.pos));
         assert_eq!(edit.canvas().strokes()[0].samples().len(), 1);
         assert!(!edit.canvas().has_contact());
+
+        // Reuse the Windows pointer across hover, erasure and writing.
+        raw.pos = down.pos;
+        raw.barrel = true;
+        raw.up = false;
+        raw.qpc += 1;
+        edit.pointer(pen_sample(&raw, 51, false));
+        assert_eq!(edit.canvas().stroke_count(), 1);
+        raw.contact = true;
+        raw.down = true;
+        raw.qpc += 1;
+        assert!(edit.pointer(pen_sample(&raw, 52, false)).is_none());
+        assert!(edit.canvas().is_erasing(7));
+        assert_eq!(edit.canvas().stroke_count(), 0);
+        assert_eq!(edit.canvas().tool(), Tool::Pen);
+        raw.down = false;
+        raw.up = true;
+        raw.contact = false;
+        raw.qpc += 1;
+        edit.pointer(pen_sample(&raw, 53, false));
+        assert_eq!(edit.canvas().effective_tool(), Tool::Pen);
+        raw.up = false;
+        raw.contact = true;
+        raw.down = true;
+        raw.barrel = false;
+        raw.qpc += 1;
+        assert!(edit.pointer(pen_sample(&raw, 54, false)).is_some());
+        assert_eq!(edit.canvas().stroke_count(), 1);
+
+        // Wacom can report PEN_FLAG_ERASER alone for the same physical switch.
+        edit.cancel();
+        raw.eraser = true;
+        raw.qpc += 1;
+        let tip = pen_sample(&raw, 55, false);
+        assert_eq!(tip.pointer.tool, PointerTool::Eraser);
+        assert!(!tip.buttons.primary);
+        assert!(edit.pointer(tip).is_none());
+        assert!(edit.canvas().is_erasing(7));
+        assert_eq!(edit.canvas().stroke_count(), 0);
+        raw.eraser = false;
+        raw.down = false;
+        raw.qpc += 1;
+        edit.pointer(pen_sample(&raw, 56, false));
+        assert!(edit.canvas().is_erasing(7));
+        raw.up = true;
+        raw.contact = false;
+        raw.qpc += 1;
+        edit.pointer(pen_sample(&raw, 57, false));
+        assert_eq!(edit.canvas().effective_tool(), Tool::Pen);
+        assert!(edit.pointer(down).is_some());
     }
 
     #[test]

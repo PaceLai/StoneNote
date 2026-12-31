@@ -45,7 +45,8 @@ impl Contact {
 pub enum InputMode {
     PenOnly,
     PenAndFinger,
-    /// Both ends of the pen and mouse drags use the selected canvas tool.
+    /// Accept mouse drags and both pen ends. The eraser end temporarily erases
+    /// unless the platform binds it to pan.
     PenAndMouse,
 }
 
@@ -122,6 +123,7 @@ impl Session {
         }
         match s.pointer.tool {
             PointerTool::Eraser if self.bindings.eraser_tip_pans => Action::Pan,
+            PointerTool::Eraser => Action::Erase,
             PointerTool::Pen if self.bindings.secondary_pans && s.buttons.secondary => Action::Pan,
             PointerTool::Pen if s.buttons.primary => Action::Erase,
             _ if self.selecting() && s.pan => Action::Pan,
