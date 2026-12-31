@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1100" height="492" viewBox="0 0 1100 492" role="img" aria-labelledby="title desc">
+  <title id="title">StoneNote Windows 编辑器布局与工具栏定位</title>
+  <desc id="desc">左侧示意无限画布的菜单、顶部栏、自由栏和选区编辑栏。右侧对比左侧贴靠和折叠。选区栏随选框移动，自由栏相对窗口保持位置。</desc>
+  <defs>
+    <style>
+      text { font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; font-size:14px; fill:#234146 }
+      .title { font-size:17px; font-weight:600 }
+      .small { font-size:13px; fill:#415558 }
+      .ui { fill:#FDFEFE; stroke:#B9C9C9 }
+      .selected { fill:#DCEFEA }
+      .line { fill:none; stroke:#234146; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
+      .sep { stroke:#D4DEDF; stroke-width:1 }
+      .label { fill:#155F54; font-size:14px; font-weight:600 }
+    </style>
+    <g id="grip" fill="#617B7D">
+      <circle cx="0" cy="-5" r="1.5"/><circle cx="6" cy="-5" r="1.5"/><circle r="1.5"/><circle cx="6" r="1.5"/><circle cy="5" r="1.5"/><circle cx="6" cy="5" r="1.5"/>
+    </g>
+    <g id="pen" class="line"><path d="M-8 9l2-6L5-8l4 4L-2 7zM-6 3l4 4M2-5l4 4"/></g>
+    <g id="eraser" class="line" style="stroke:#AE4657"><path d="M-9 3L2-8l7 7L0 8h-4zM-5-1l7 7M0 8h9"/></g>
+    <g id="arrow" class="line"><path d="M-4-2l4 4 4-4"/></g>
+    <g id="lasso" class="line"><path d="M-6 5a10 7 0 1 1 4 1M-4 4Q-13 5-7 9Q-3 10-4 4L-1 10"/></g>
+    <g id="colors">
+      <circle r="8.5" fill="#171C24"/><circle cx="34" r="8.5" fill="#D53442"/><circle cx="68" r="8.5" fill="#235AD6"/>
+      <circle cx="102" r="8.5" fill="#008461"/><circle cx="136" r="8.5" fill="#EB761D"/><circle cx="170" r="8.5" fill="#774ACB"/>
+    </g>
+    <g id="widths" fill="#234146"><circle r="2"/><circle cx="34" r="4"/><circle cx="68" r="6"/></g>
+    <g id="palette" class="line"><path d="M2 9a9 9 0 1 1 7-9q0 4-4 3q-4 0-2 3q2 3-1 3z"/><path stroke-width="3" d="M-5 0h.1M-2-4h.1M3-4h.1"/></g>
+  </defs>
+  <rect width="1100" height="492" rx="12" fill="#F1F5F5"/>
+  <text x="23" y="31" class="title">悬浮书写 · 有选区时</text>
+  <rect x="20" y="49" width="798" height="423" rx="8" fill="#fff" stroke="#B9C9C9"/>
+  <path d="M21 124V58q0-8 8-8h780q8 0 8 8v66Z" fill="#F8F9FA"/>
+  <text x="36" y="71">文件　 编辑　 视图　 导航　 页面　 工具　 窗口　 帮助</text>
+  <path d="M21 81h796M21 125h796" class="sep"/>
+  <g transform="translate(37 103)">
+    <text y="5">打开　保存　插入</text><path d="M123-10v20M230-10v20M309-10v20M521-10v20M647-10v20" class="sep"/>
+    <text x="135" y="5">剪切  复制  粘贴</text>
+    <g class="line"><path d="M248 0q13-12 20 2v4M248-7v8h9M294 0q-13-12-20 2v4M294-7v8h-9"/></g>
+    <use xlink:href="#pen" x="330"/><use xlink:href="#arrow" x="352"/>
+    <use xlink:href="#eraser" x="377"/><use xlink:href="#arrow" x="399"/>
+    <path d="M416 3l11-11 7 7-11 11-5-1zM418 1l7 7M416 9l-3 3" class="line" style="stroke:#AD6C05"/>
+    <rect class="selected" x="443" y="-17" width="34" height="34" rx="7"/><use xlink:href="#lasso" x="460"/><use xlink:href="#arrow" x="483"/><use xlink:href="#palette" x="503"/>
+    <text x="533" y="5">画布  纸张  页面</text><text x="662" y="5">−　 100%　＋</text>
+  </g>
+  <rect x="154" y="164" width="532" height="44" rx="12" fill="#fff" stroke="#A9C8C2"/>
+  <text x="170" y="191" class="label">2 项 ▾</text><text x="230" y="191">复制　剪切　颜色　粗细　组合　转 90°　选项 ▾</text>
+  <text x="598" y="191" style="fill:#9B3330">删除</text><text x="652" y="191">×</text>
+  <g stroke="#287C70" fill="white">
+    <path d="M420 242v-12"/><circle cx="420" cy="226" r="4"/>
+    <rect x="281" y="242" width="278" height="86" stroke-dasharray="5 4"/>
+    <rect x="277" y="238" width="8" height="8"/><rect x="555" y="238" width="8" height="8"/>
+    <rect x="277" y="324" width="8" height="8"/><rect x="555" y="324" width="8" height="8"/>
+  </g>
+  <path d="M304 291C338 230 376 326 418 276S495 325 535 270M329 308Q410 303 478 310" fill="none" stroke="#235AD6" stroke-width="3" stroke-linecap="round"/>
+  <g class="label">
+    <text x="43" y="290" class="label">选区栏随选框移动</text><path d="M48 268v-82h95" fill="none" stroke="#769B95"/>
+    <text x="43" y="370" class="label">自由栏相对视口定位</text><path d="M48 380v40h116" fill="none" stroke="#769B95"/>
+  </g>
+  <g transform="translate(173 420)">
+    <rect y="-22" width="494" height="44" rx="9" class="ui"/>
+    <use xlink:href="#grip" x="12"/><use xlink:href="#pen" x="42"/><use xlink:href="#arrow" x="67"/>
+    <use xlink:href="#eraser" x="93"/><use xlink:href="#arrow" x="118"/>
+    <path d="M132-10v20M347-10v20" class="sep"/>
+    <use xlink:href="#colors" x="155"/><g opacity=".42"><use xlink:href="#widths" x="370"/></g>
+    <use xlink:href="#palette" x="472"/>
+  </g>
+  <text x="845" y="31" class="title">同一条自由栏</text>
+  <rect x="842" y="49" width="236" height="306" rx="8" fill="#fff" stroke="#B9C9C9"/>
+  <path d="M903 50v304" class="sep"/>
+  <g transform="translate(843 50)">
+    <rect width="59" height="304" rx="8" class="ui"/>
+    <use xlink:href="#grip" x="26" y="16"/>
+    <rect x="7" y="30" width="30" height="30" rx="6" class="selected"/>
+    <use xlink:href="#pen" x="22" y="45"/><use xlink:href="#arrow" x="45" y="45"/>
+    <use xlink:href="#eraser" x="22" y="76"/><use xlink:href="#arrow" x="45" y="76"/>
+    <path d="M16 97h28M16 200h28" class="sep"/>
+    <circle cx="30" cy="119" r="8.5" fill="#171C24"/><circle cx="30" cy="149" r="8.5" fill="#D53442"/><circle cx="30" cy="179" r="8.5" fill="#235AD6"/>
+    <g fill="#234146"><circle cx="30" cy="218" r="2"/><circle cx="30" cy="239" r="4"/><circle cx="30" cy="260" r="6"/></g>
+    <use xlink:href="#palette" x="30" y="286"/>
+  </g>
+  <text x="925" y="105" class="label">左侧贴靠</text>
+  <text x="925" y="137" class="small">切换为纵排</text>
+  <text x="925" y="159" class="small">画布从右侧开始</text>
+  <text x="925" y="229" class="small">示例使用 3 色</text>
+  <text x="925" y="251" class="small">默认提供 6 色</text>
+  <rect x="842" y="370" width="236" height="102" rx="8" fill="#fff" stroke="#B9C9C9"/>
+  <g transform="translate(858 421)">
+    <rect y="-22" width="81" height="44" rx="9" class="ui"/>
+    <use xlink:href="#grip" x="10"/>
+    <rect x="24" y="-17" width="34" height="34" rx="7" class="selected"/>
+    <use xlink:href="#pen" x="41"/><use xlink:href="#arrow" x="66"/>
+  </g>
+  <text x="953" y="415" class="label">双击折叠</text>
+  <text x="953" y="439" class="small">保留当前工具</text>
+</svg>
