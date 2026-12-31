@@ -66,6 +66,8 @@ internal fun PageControls(model: CanvasModel, modifier: Modifier) {
                     DropdownMenuItem(text = { Text("整页") }, enabled = ready,
                         onClick = { close(); run(PageAction.FitWhole) })
                 }
+                DropdownMenuItem(text = { Text("纸张样式") }, enabled = ready && !model.files.busy,
+                    onClick = { close(); model.paper.open() })
                 DropdownMenuItem(text = { Text("纸张尺寸与插页") }, enabled = ready,
                     onClick = { close(); prompt = Prompt.Paper })
                 HorizontalDivider()

@@ -21,7 +21,7 @@ pub struct Resource {
     id: ResourceId,
     kind: Kind,
     bytes: Vec<u8>,
-    // Optional metadata from the import worker. Never encoded in V3.
+    // Optional metadata from the import worker. Never encoded in V4.
     extents: OnceLock<Arc<[Point]>>,
 }
 impl Resource {
@@ -73,7 +73,7 @@ impl Originals {
     pub(super) fn intern(&mut self, incoming: &Arc<Resource>) -> Arc<Resource> {
         let key = (incoming.id(), incoming.kind());
         if let Some(original) = self.entries.get(&key).and_then(Weak::upgrade) {
-            // A V3 or recovered original may lack the new import's dimensions.
+            // A V4 or recovered original may lack the new import's dimensions.
             if let Some(extents) = incoming.extents.get() {
                 original.extents.get_or_init(|| extents.clone());
             }

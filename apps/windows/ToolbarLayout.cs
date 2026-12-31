@@ -16,7 +16,7 @@ public sealed partial class MainWindow
     private sealed class ToolbarPreferences
     {
         public List<string> Top { get; set; } = ["Open", "Save", "Import", "|", "Cut", "Copy", "Paste", "|",
-            "Undo", "Redo", "|", "Pen", "Eraser", "Marker", "Select", "Palette", "|", "Switch", "Page", "|", "Out", "Zoom", "In"];
+            "Undo", "Redo", "|", "Pen", "Eraser", "Marker", "Select", "Palette", "|", "Switch", "Paper", "Page", "|", "Out", "Zoom", "In"];
         public List<string> Free { get; set; } = ["Pen", "Eraser", "|", "Colors", "|", "Widths", "Palette"];
         public string Dock { get; set; } = "Float";
         public double X { get; set; } = .5;
@@ -184,8 +184,8 @@ public sealed partial class MainWindow
     {
         if (dragging || closed) return;
         double width = CanvasArea.ActualWidth, height = CanvasArea.ActualHeight;
-        bool show = prefs.ShowFree && width > 88 && height > 76;
-        StatusLine.Visibility = prefs.ShowStatus ? Visibility.Visible : Visibility.Collapsed;
+        bool show = prefs.ShowFree && PaperPanel.Visibility != Visibility.Visible && width > 88 && height > 76;
+        StatusLine.Visibility = prefs.ShowStatus && PaperPanel.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         FreeStrip.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         bool vertical = FreeLayout.Orientation == Orientation.Vertical;
         FreeScroll.MaxWidth = vertical ? 70 : Math.Max(1, width - 34);

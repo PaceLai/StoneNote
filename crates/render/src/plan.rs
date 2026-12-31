@@ -12,6 +12,7 @@ pub(super) struct Key {
     pressure: Pressure,
     aa: bool,
     layout: u64,
+    paper_revision: u64,
     revision: u64,
 }
 
@@ -25,6 +26,7 @@ impl Key {
             pressure: c.pressure(),
             aa,
             layout: c.layout().id(),
+            paper_revision: c.paper_revision(),
             revision: c.edit_revision(),
         }
     }
@@ -43,7 +45,7 @@ impl Key {
     }
 }
 
-/// Screen-space clip shared by the white paper and every ink pass. Coordinates
+/// Screen-space clip shared by the paper and every ink pass. Coordinates
 /// are half-open physical pixel bounds, even at fractional zoom and DPI.
 #[derive(Clone, Copy)]
 pub(super) struct Sheet {

@@ -60,6 +60,7 @@ public sealed partial class MainWindow
         commands["Select"] = new("选择", "\uEF20", _ => StartSelection(), b => SelectionMenu(b, null!));
         commands["Palette"] = new("调色盘", "\uE790", b => ShowSettings(b, PalettePanel));
         commands["Switch"] = new("分页 / 无限画布", "\uE8A5", _ => SwitchCanvas());
+        commands["Paper"] = new("纸张样式", "\uE81E", b => OpenPaper(b, null!));
         commands["Page"] = new("页面管理", "\uE8A9", b => TogglePageOptions(b, null!));
         commands["Add"] = new("新增页", "\uE710", b => AddPageClick(b, null!));
         commands["Prev"] = new("上一页", "\uE76B", b => PreviousClick(b, null!));
@@ -78,7 +79,7 @@ public sealed partial class MainWindow
         Menu("编辑", "Undo", "Redo", "|", "Cut", "Copy", "Paste", "|", "Clear");
         Menu("视图", "Out", "Zoom", "In", "Fit", "FitPage", "|", "Full");
         Menu("导航", "Prev", "Next", "Switch");
-        Menu("页面", "Add", "Page");
+        Menu("页面", "Add", "Page", "Paper");
         Menu("工具", "Pen", "Marker", "Eraser", "Select", "Palette", "|", "Ink");
         Menu("窗口", "Layout");
         Menu("帮助", "Stats", "Keys");

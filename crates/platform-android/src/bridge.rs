@@ -710,3 +710,29 @@ extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_cancel(
         Ok(i32::from(session.needs_redraw()))
     })
 }
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_pacelai_stonenote_runtime_NativeInk_paper(
+    env: Ptr,
+    _: Ptr,
+    op: i32,
+    scope: i32,
+    buffer: Ptr,
+    time: i64,
+) -> i32 {
+    guard(|| {
+        use stonenote_session::paper::Fields;
+        let ptr = unsafe { sn_buffer(env, buffer, std::mem::size_of::<Fields>() as i64) }
+            .cast::<Fields>();
+        if ptr.is_null() {
+            return Err("Invalid paper buffer".into());
+        }
+        // SAFETY: capacity checked above. The render thread owns the direct buffer.
+        let mut fields = unsafe { ptr.read_unaligned() };
+        let extent = STATE.with_borrow(|r| r.as_ref().map_or([0.; 2], Renderer::extent));
+        let ok =
+            SESSION.with_borrow_mut(|s| s.paper_panel(op, scope, &mut fields, time as u64, extent));
+        unsafe { ptr.write_unaligned(fields) };
+        Ok(i32::from(ok))
+    })
+}

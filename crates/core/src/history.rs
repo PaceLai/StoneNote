@@ -1,5 +1,6 @@
 use crate::content::{InkContent, InkEdit, RangeEdit};
 use crate::elements::{Batch, Groups};
+use crate::paper::{PaperEdit, PaperStyle};
 use crate::{Layout, document::PageContent, media, pages::PageEdit};
 
 // A single drag may return to a previously cut sheet. Replay the batches
@@ -10,6 +11,7 @@ enum Step {
     Ink(usize, InkEdit),
     Erase(Vec<EraseBatch>),
     Page(Box<PageEdit>),
+    Paper(Box<PaperEdit>),
     Media(usize, Box<media::Edit>),
     Batch(usize, Box<Batch>),
     Clear(usize, Box<(InkContent, Vec<media::Object>, Groups)>),
@@ -20,6 +22,7 @@ impl Step {
         self,
         contents: &mut Vec<PageContent>,
         layout: &mut Layout,
+        default_paper: &mut PaperStyle,
         target: &mut usize,
     ) -> Self {
         match self {
@@ -50,6 +53,10 @@ impl Step {
                 std::mem::swap(&mut content.groups, &mut saved.2);
                 std::mem::swap(&mut content.media.objects, &mut saved.1);
                 Self::Clear(page, saved)
+            }
+            Self::Paper(mut edit) => {
+                edit.swap(contents, default_paper);
+                Self::Paper(edit)
             }
             Self::Page(edit) => {
                 let (inverse, focus) = edit.apply(layout, contents).expect("reversible page edit");
@@ -109,6 +116,9 @@ impl History {
         true
     }
 
+    pub fn paper_changed(&mut self, inverse: PaperEdit) {
+        self.commit(Step::Paper(Box::new(inverse)));
+    }
     pub fn page_changed(&mut self, inverse: PageEdit) {
         self.commit(Step::Page(Box::new(inverse)));
     }
@@ -172,6 +182,7 @@ impl History {
         redo: bool,
         contents: &mut Vec<PageContent>,
         layout: &mut Layout,
+        default_paper: &mut PaperStyle,
         target: &mut usize,
     ) -> bool {
         let (from, to) = if redo {
@@ -186,7 +197,7 @@ impl History {
             Step::Media(page, edit) => Some(edit.object(&contents[*page].media)),
             _ => None,
         };
-        to.push((id, step.apply(contents, layout, target)));
+        to.push((id, step.apply(contents, layout, default_paper, target)));
         self.edit_revision += 1;
         true
     }

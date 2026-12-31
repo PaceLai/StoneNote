@@ -9,7 +9,7 @@ use std::{
 };
 use std::{collections::HashSet, path::PathBuf, sync::Weak};
 
-const MAGIC: &[u8; 8] = b"SNREC\x03\r\n";
+const MAGIC: &[u8; 8] = b"SNREC\x04\r\n";
 const BASE: u8 = 0;
 const APPEND: u8 = 1;
 const EDIT: u8 = 2;
@@ -122,6 +122,8 @@ impl Journal {
                     point,
                     view: c.view,
                     sizes: vec![],
+                    default_paper: None,
+                    papers: vec![Default::default()],
                     pages: vec![pieces],
                     media: vec![],
                     groups: Default::default(),

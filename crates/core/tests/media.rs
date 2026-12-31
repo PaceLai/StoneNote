@@ -172,7 +172,7 @@ fn batch_and_object_edits_preserve_the_background_and_ink_order() {
     assert_eq!(pos().unmap(pos().map([4.5, 3.25])), Some([4.5, 3.25]));
 }
 #[test]
-fn v3_shares_bytes_and_round_trips_cuts_originals_and_page_order() {
+fn v4_shares_bytes_and_round_trips_cuts_originals_and_page_order() {
     let mut c = Canvas::paged(&[PageSize::A4]).unwrap();
     let pdf = pdf();
     assert!(c.insert_pdf(0, &pdf, &[sheet(2), sheet(0)]));
@@ -189,7 +189,7 @@ fn v3_shares_bytes_and_round_trips_cuts_originals_and_page_order() {
     c.zoom(302, [125., 99.], 3.25);
     let snap = c.snapshot().unwrap();
     let data = snap.encode().unwrap();
-    assert_eq!(data[8], 3);
+    assert_eq!(data[8], 4);
     for r in [pdf, image()] {
         assert_eq!(
             data.windows(r.bytes().len())
@@ -246,7 +246,7 @@ fn invalid_references_geometry_and_lengths_fail_before_install() {
         assert!(Canvas::decode(&bad).is_err(), "{at}");
     }
     assert!(c.remove_object(0, id));
-    assert_eq!(bytes(&mut c)[8], 3);
+    assert_eq!(bytes(&mut c)[8], 4);
     assert!(c.undo());
     assert_eq!(bytes(&mut c), data);
 }
@@ -381,14 +381,14 @@ fn journal_survives_removed_original_torn_tail_compaction_and_undo() {
     let mut c = Canvas::paged(&[PageSize::A4]).unwrap();
     line(&mut c);
     j = j.capture(&mut c).unwrap().write(&path).unwrap();
-    assert_eq!(fs::read(&path).unwrap()[5], 3);
+    assert_eq!(fs::read(&path).unwrap()[5], 4);
     let r = Resource::new(Kind::Pdf { pages: 300 }, vec![7; 512 * 1024]).unwrap();
     assert!(c.insert_pdf(0, &r, &[sheet(1), sheet(2)]));
     let original = dir.0.join("book.stonenote");
     c.snapshot().unwrap().save(&original).unwrap();
     j = j.capture(&mut c).unwrap().write(&path).unwrap();
     fs::remove_file(original).unwrap();
-    assert_eq!(fs::read(&path).unwrap()[5], 3);
+    assert_eq!(fs::read(&path).unwrap()[5], 4);
     let base = bytes(&mut c);
     let asset = fs::read_dir(&assets)
         .unwrap()

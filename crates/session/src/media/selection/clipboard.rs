@@ -21,6 +21,7 @@ impl Session {
     fn clipboard_ready(&self) -> bool {
         self.active_pointer.is_none()
             && !self.canvas().has_contact()
+            && !self.paper.open()
             && !self.transforming()
             && self.selection.lasso.is_none()
     }

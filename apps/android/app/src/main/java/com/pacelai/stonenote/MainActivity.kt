@@ -49,6 +49,7 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
     var pages by mutableStateOf(PageInfo())
         private set
     val renderer = PenRenderer(::updateStatus, { pages = it }) { history = it }
+    internal val paper = PaperEditor(app,renderer)
     internal val files = DocumentController(app, renderer.documents) { pages.layout }
     init {
         renderer.mediaWarning = { files.message = "部分图片或 PDF 未能完整显示。请检查文件或缩小视图。" }
@@ -65,6 +66,8 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
         private set
     var fingerWriting by mutableStateOf(false)
         private set
+
+    fun whitePen() = applyPreset(presets.getValue(InkTool.Pen).copy(argb = -1))
 
     fun choose(tool: InkTool) = applyPreset(presets.getValue(tool))
 
@@ -113,7 +116,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
-        if (event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
+        if (!editor.paper.visible && event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
             currentFocus !is android.widget.EditText && editor.renderer.ready) {
             val action = when (keyCode) {
                 KeyEvent.KEYCODE_C -> ClipAction.Copy
@@ -136,7 +139,8 @@ class MainActivity : ComponentActivity() {
                 FileMessages(editor, notifications)
                 Scaffold(snackbarHost = { androidx.compose.material3.SnackbarHost(notifications) }) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding)) {
-                        DocumentBar(editor)
+                        if (!editor.paper.visible) DocumentBar(editor)
+                        else PaperPreviewHeader(editor.paper)
                         Box(Modifier.fillMaxSize()) {
                             var menu by remember { mutableStateOf<Pair<Float, Float>?>(null) }
                             AndroidView(
@@ -159,7 +163,7 @@ class MainActivity : ComponentActivity() {
                                             val finger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
                                             if (down) {
                                                 held = false
-                                                eligible = finger && (!editor.fingerWriting || editor.history.selecting)
+                                                eligible = !editor.paper.visible && finger && (!editor.fingerWriting || editor.history.selecting)
                                             }
                                             if (!finger || event.pointerCount > 1) eligible = false
                                             if (finger) gestures.onTouchEvent(event)
@@ -190,7 +194,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            FloatingTools(editor)
+                            if (editor.paper.visible) PaperPanel(editor) else FloatingTools(editor)
                             editor.status?.let { status ->
                                 Surface(
                                     modifier = Modifier.align(Alignment.Center),

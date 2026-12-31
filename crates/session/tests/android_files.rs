@@ -22,6 +22,12 @@ fn export_windows_notes() {
         } else {
             Canvas::default()
         };
+        use stonenote_core::paper::{PaperPreset, PaperScope};
+        assert!(c.set_paper_style(PaperScope::Page(0), PaperPreset::Grid.style()));
+        if paged {
+            assert!(c.set_paper_style(PaperScope::Page(1), PaperPreset::Cornell.style()));
+            assert!(c.set_paper_style(PaperScope::NewPages, PaperPreset::Dotted.style()));
+        }
         c.set_input_clock(10_000_000.try_into().unwrap());
         c.set_pen_style(StrokeStyle {
             rgb: [0x0c, 0x31, 0xd7],
@@ -37,7 +43,7 @@ fn export_windows_notes() {
         c.contact(2, 103, [90., 40.], None, false);
         c.end(2);
         assert_eq!(c.stroke_count(), 2);
-        // Optional V3 media pass uses the same real editor and byte-for-byte
+        // Optional V4 media pass uses the same real editor and byte-for-byte
         // assertions. The opaque PDF fixture tests storage, not decoding.
         if std::env::var_os("STONENOTE_INTEROP_MEDIA").is_some() {
             let pdf = Resource::new(

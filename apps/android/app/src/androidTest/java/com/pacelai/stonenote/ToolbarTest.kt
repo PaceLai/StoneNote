@@ -18,6 +18,58 @@ import org.junit.runner.RunWith
 class ToolbarTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun paperPreviewFavoritesAndBatchUndo() {
+        val model = compose.activity.editor
+        compose.waitUntil(20_000) { model.status == null && compose.activity.hasWindowFocus() }
+        fun click(name: String) = compose.onNodeWithText(name).performClick()
+        fun scroll(name: String) = compose.onNodeWithText(name).performScrollTo().performClick()
+        fun ready() = compose.waitUntil(5_000) { model.paper.visible && model.paper.valid }
+        click("画布")
+        click("纸张样式")
+        ready()
+        scroll("网格")
+        ready()
+        compose.runOnIdle {
+            val a = compose.activity
+            val pen = CanvasTest.Pen(a, a.window.decorView.allViews.filterIsInstance<SurfaceView>().single())
+            pen.send(MotionEvent.ACTION_DOWN, 10, 20)
+            pen.send(MotionEvent.ACTION_MOVE, 25, 26)
+            pen.send(MotionEvent.ACTION_UP, 25, 26, 0f)
+        }
+        compose.onNodeWithContentDescription("纯黑").performScrollTo().performClick()
+        compose.waitUntil(5_000) { model.paper.contrast }
+        click("切换至白色普通笔")
+        compose.waitUntil(5_000) { !model.paper.contrast }
+        assertEquals(-1, model.current.argb)
+        click("取消")
+        compose.waitUntil(5_000) { !model.paper.visible && model.status == null }
+        assertFalse(model.history.canUndo)
+        click("画布")
+        click("分页文档")
+        compose.waitUntil(5_000) { model.pages.paged }
+        click("页面设置")
+        click("纸张样式")
+        ready()
+        scroll("康奈尔")
+        ready()
+        val name = "模板" + System.nanoTime()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement(name)
+        scroll("另存收藏")
+        compose.waitUntil(5_000) { name in model.paper.favorites }
+        scroll("空白")
+        compose.onNode(hasText(name) and !hasSetTextAction()).performScrollTo().performClick()
+        assertEquals(6, model.paper.kind)
+        compose.runOnIdle { model.paper.delete(name) }
+        scroll("应用范围 · 当前页")
+        click("全部普通页及后续新增页")
+        ready()
+        click("应用")
+        compose.waitUntil(5_000) { !model.paper.visible && model.history.canUndo }
+        compose.runOnIdle { model.renderer.perform(Edit.Undo) }
+        compose.waitUntil(5_000) { !model.history.canUndo && model.history.canRedo }
+        assertFalse(model.history.modified(true))
+    }
+
     @Test fun clipboardCutAcrossDocumentsLongPressAndImage() {
         compose.waitUntil(15_000) { compose.activity.editor.status == null && compose.activity.hasWindowFocus() }
         val a = compose.activity
@@ -48,10 +100,13 @@ class ToolbarTest {
         compose.waitUntil(4_000) { m.history.canRedo }
         compose.onNodeWithText("画布").performClick()
         compose.onNodeWithText("分页文档").performClick()
-        compose.waitUntil(4_000) { m.pages.paged }
-        compose.runOnIdle { pen.send(MotionEvent.ACTION_DOWN, 45, 50, tool = MotionEvent.TOOL_TYPE_FINGER) }
+        // The dropdown owns window focus until its exit transition completes.
+        // Re-read the surface origin after a change in system insets.
+        compose.waitUntil(4_000) { m.pages.paged && m.status == null && a.hasWindowFocus() }
+        val finger = compose.runOnIdle { CanvasTest.Pen(a, a.window.decorView.allViews.filterIsInstance<SurfaceView>().single()) }
+        compose.runOnIdle { finger.send(MotionEvent.ACTION_DOWN, 45, 50, tool = MotionEvent.TOOL_TYPE_FINGER) }
         compose.waitUntil(4_000) { compose.onAllNodesWithText("粘贴为图片").fetchSemanticsNodes().isNotEmpty() }
-        compose.runOnIdle { pen.send(MotionEvent.ACTION_UP, 45, 50, 0f, tool = MotionEvent.TOOL_TYPE_FINGER) }
+        compose.runOnIdle { finger.send(MotionEvent.ACTION_UP, 45, 50, 0f, tool = MotionEvent.TOOL_TYPE_FINGER) }
         compose.onNodeWithText("粘贴").performClick()
         done()
         compose.waitUntil(4_000) { m.history.box?.canUngroup == true && m.history.selectionCount == 2 }

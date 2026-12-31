@@ -196,6 +196,36 @@ fn failed_append_rebases_and_compaction_keeps_latest_state() {
 }
 
 #[test]
+fn v4_paper_only_edits_survive_sparse_appends_and_replay() {
+    use stonenote_core::paper::{PaperPreset, PaperScope::*};
+    let mut log = Log::new();
+    let mut c = Canvas::paged(&[PageSize::A4; 2]).unwrap();
+    line(&mut c, 30.);
+    log.verify(&mut c);
+    c.preview_paper(Some((Page(0), PaperPreset::Cornell.style())));
+    assert!(log.1.capture(&mut c).is_none());
+    c.preview_paper(None);
+    assert!(c.set_paper_style(AllAndNew, PaperPreset::Grid.style()));
+    log.verify(&mut c);
+    assert!(c.set_paper_style(NewPages, PaperPreset::ChineseLetter.style()));
+    log.verify(&mut c);
+    assert!(c.set_paper_style(AllOrdinary, PaperPreset::Dotted.style()));
+    log.verify(&mut c);
+    assert!(c.undo());
+    log.verify(&mut c);
+    assert!(c.redo());
+    log.verify(&mut c);
+    line(&mut c, 60.);
+    log.verify(&mut c);
+    let mut data = fs::read(&log.0).unwrap();
+    assert_eq!(&data[..8], b"SNREC\x04\r\n");
+    assert!(data.windows(8).any(|b| b == b"SNREF\x04\r\n"));
+    data[5] = 3;
+    fs::write(&log.0, data).unwrap();
+    assert!(load(&log.0).is_err());
+}
+
+#[test]
 fn long_contact_only_writes_the_new_samples() {
     let mut log = Log::new();
     let mut c = Canvas::default();

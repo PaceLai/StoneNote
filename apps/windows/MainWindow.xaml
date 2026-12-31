@@ -43,6 +43,12 @@
                         ToolTipService.ToolTip="更多工具" Content="»" Click="ShowOverflow"/>
             </Grid>
         </StackPanel>
+        <StackPanel x:Name="PaperToolbar" Orientation="Horizontal" Visibility="Collapsed" Margin="16,0" Spacing="8">
+            <TextBlock Text="纸张预览" Foreground="#155F54" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Button Click="ZoomOut" AutomationProperties.Name="缩小"><FontIcon Glyph="&#xE738;" FontSize="14"/></Button>
+            <Button Click="ResetZoom" Content="实际大小"/>
+            <Button Click="ZoomIn" AutomationProperties.Name="放大"><FontIcon Glyph="&#xE710;" FontSize="14"/></Button>
+        </StackPanel>
         <Border x:Name="Notice" Grid.Row="1" Background="#FFF2D8" Padding="16,8" Visibility="Collapsed">
             <TextBlock x:Name="Warning" TextWrapping="Wrap" MaxLines="5" IsTextSelectionEnabled="True"/>
         </Border>
@@ -89,6 +95,7 @@
                 <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
                               VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
                     <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button Content="纸张样式" Click="OpenPaper" Foreground="#155F54" Background="#DEEEEA"/>
                         <Button Content="A3" Tag="A3" Click="PaperPreset"/>
                         <Button Content="A4" Tag="A4" Click="PaperPreset"/>
                         <Button Content="A5" Tag="A5" Click="PaperPreset"/>
@@ -189,6 +196,34 @@
                         </ScrollViewer>
                     </StackPanel>
                 </Border>
+            </Grid>
+            <Grid x:Name="PaperPanel" Grid.Column="1" Width="354" Padding="16,12" RowSpacing="10"
+                  BorderBrush="#DFE4E5" BorderThickness="1,0,0,0" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="PaperTitle" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="拖动画布平移，滚轮缩放。预览时暂停书写。" FontSize="12" Foreground="#526467"/>
+                </StackPanel>
+                <ScrollViewer Grid.Row="1">
+                    <StackPanel x:Name="PaperBody" Spacing="9" Padding="0,0,8,6"/>
+                </ScrollViewer>
+                <StackPanel Grid.Row="2" Spacing="6">
+                    <TextBlock x:Name="PaperError" TextWrapping="Wrap" Foreground="#A73E16"/>
+                    <StackPanel x:Name="ContrastWarning" Visibility="Collapsed">
+                        <TextBlock Text="当前笔色在深色纸上可能难以辨认。" FontSize="12"/>
+                        <Button Content="切换至白色普通笔" Click="WhiteInk" Foreground="#155F54"/>
+                    </StackPanel>
+                    <ComboBox x:Name="PaperRange" HorizontalAlignment="Stretch" AutomationProperties.Name="应用范围"/>
+                    <TextBlock x:Name="RangeHint" FontSize="12" TextWrapping="Wrap" Foreground="#526467"/>
+                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+                        <Button Click="DismissPaper" Content="取消"/>
+                        <Button x:Name="ApplyStyleButton" Click="CommitPaper" Content="应用" Width="94" Foreground="White" Background="#155F54"/>
+                    </StackPanel>
+                </StackPanel>
             </Grid>
             <Border x:Name="PalettePanel" Width="324" Padding="4"
                     BorderBrush="#DFE4E5" BorderThickness="1,0,0,0" Visibility="Collapsed">

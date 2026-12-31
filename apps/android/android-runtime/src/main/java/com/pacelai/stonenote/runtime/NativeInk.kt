@@ -30,6 +30,7 @@ internal object NativeInk {
                              range: ByteBuffer, length: Int, time: Long): Int
     external fun fileKind(key: Int): Int
     external fun releaseFile(key: Int): Int
+    external fun paper(op: Int, scope: Int, fields: ByteBuffer, time: Long): Int
     external fun pageInfo(buffer: ByteBuffer): Int
     external fun page(op: Int, layout: Long, index: Int, destination: Int,
                       width: Double, height: Double, time: Long): Int

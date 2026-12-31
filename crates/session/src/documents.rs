@@ -64,6 +64,8 @@ impl Session {
     }
 
     fn activate(&mut self, mut next: Document) -> Document {
+        self.paper.initialized = true;
+        self.close_paper();
         self.deselect();
         next.canvas.set_pen_style(self.canvas().pen_style());
         next.canvas.set_tool(self.canvas().tool());
@@ -77,7 +79,11 @@ impl Session {
             return false;
         }
         let next = self.other.take().unwrap_or_else(|| {
-            let mut paged = Canvas::paged(&[PageSize::A4]).expect("valid A4 page");
+            let (size, style) = self
+                .paper
+                .default_page
+                .unwrap_or((PageSize::A4, Default::default()));
+            let mut paged = Canvas::from_paper(Some(size), style).expect("validated page template");
             paged.set_input_clock(self.clock);
             paged.fit_first_page(time, extent);
             Document::new(paged)

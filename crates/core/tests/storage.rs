@@ -2,17 +2,17 @@ use stonenote_core::{BlendMode, Canvas, PageSize, StrokeStyle, Tool};
 use stonenote_ink::{Brush, Geometry, Pressure, Segment};
 
 #[test]
-fn document_format_matches_published_v3_header_and_picker_metadata() {
+fn document_format_matches_published_v4_header_and_picker_metadata() {
     use stonenote_core::storage::DOCUMENT_FORMAT as format;
     assert_eq!(format.name, "StoneNote");
     assert_eq!(format.extension, "stonenote");
     assert_eq!(format.mime_type, "application/vnd.stonenote");
-    // Pin the public V3 contract independently of the encoder and decoder.
+    // Pin the public V4 contract independently of the encoder and decoder.
     for mut c in [Canvas::default(), Canvas::paged(&[PageSize::A4]).unwrap()] {
         let bytes = c.snapshot().unwrap().encode().unwrap();
-        assert_eq!(&bytes[..12], b"SNINK\x1a\r\n\x03\0\0\0");
+        assert_eq!(&bytes[..12], b"SNINK\x1a\r\n\x04\0\0\0");
         assert_eq!(&bytes[..8], format.magic);
-        assert_eq!(format.version, 3);
+        assert_eq!(format.version, 4);
     }
 }
 
@@ -153,11 +153,11 @@ fn damaged_version_length_and_semantics_are_rejected() {
         assert!(Canvas::decode(&bytes[..len]).is_err());
     }
     let mut bad = bytes.clone();
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         bad[8] = version;
         assert!(Canvas::decode(&bad).is_err());
     }
-    bad[8] = 4;
+    bad[8] = 5;
     assert!(
         Canvas::decode(&bad)
             .err()

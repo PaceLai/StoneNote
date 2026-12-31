@@ -39,6 +39,8 @@ internal static class Native
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     internal delegate void Wake();
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int sn_paper(nint session, int op, int scope, [In,Out] double[] fields);
     private const string Library = "stonenote_ffi";
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int sn_context(nint session, out double x, out double y);

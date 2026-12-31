@@ -107,6 +107,9 @@ impl Session {
     }
 
     pub(super) fn show_cursor(&self) -> bool {
+        if self.paper.open() {
+            return false;
+        }
         !self.selecting()
             || self
                 .active_pointer
@@ -114,6 +117,9 @@ impl Session {
     }
 
     fn action(&self, s: &PointerSample) -> Action {
+        if self.paper.open() {
+            return Action::Pan;
+        }
         match s.pointer.tool {
             PointerTool::Eraser if self.bindings.eraser_tip_pans => Action::Pan,
             PointerTool::Pen if self.bindings.secondary_pans && s.buttons.secondary => Action::Pan,
@@ -274,9 +280,11 @@ impl Session {
                         .canvas
                         .set_temporary_tool(Some(self.last_eraser));
                 }
-                let finger_tap =
-                    (self.selecting() && p.tool == PointerTool::Finger && action == Action::Pan)
-                        .then_some(s.pos);
+                let finger_tap = (!self.paper.open()
+                    && self.selecting()
+                    && p.tool == PointerTool::Finger
+                    && action == Action::Pan)
+                    .then_some(s.pos);
                 self.active_pointer = Some(Contact {
                     pointer: p,
                     action,

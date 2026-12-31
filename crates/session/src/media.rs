@@ -38,7 +38,8 @@ impl Session {
         self.preview.is_some() || self.selection.drag.is_some()
     }
     fn accepts_media(&self, target: Target) -> bool {
-        !self.transforming()
+        !self.paper.open()
+            && !self.transforming()
             && self.canvas().layout().id() == target.layout
             && !self.canvas().has_contact()
     }

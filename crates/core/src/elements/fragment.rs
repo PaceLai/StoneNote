@@ -1,4 +1,4 @@
-//! A detached, single-surface subset. Reuse the V3 codec without the source
+//! A detached, single-surface subset. Reuse the V4 codec without the source
 //! layout, background, camera, history, or unselected objects.
 use super::*;
 use crate::media::{Object, Source};

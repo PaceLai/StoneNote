@@ -10,6 +10,7 @@ pub use elements::{
 mod layout;
 pub mod media;
 mod pages;
+pub mod paper;
 pub mod storage;
 mod stroke;
 mod viewport;
@@ -88,6 +89,8 @@ impl Default for Appearance {
 #[derive(Default)]
 pub struct Canvas {
     pub view: View,
+    paper_draft: Option<(paper::PaperScope, paper::PaperStyle)>,
+    paper_revision: u64,
     views: Vec<(u64, View)>,
     document: document::Document,
     // Latched at contact start. A growing stroke needs no page search.
@@ -123,7 +126,11 @@ impl Canvas {
         };
         let zoom = ((extent[0] - 48.) / page.size[0]).clamp(0.05, 1.);
         self.view = View {
-            origin: [(page.size[0] - extent[0] / zoom) / 2., -24. / zoom],
+            // Match KeepZoom after a page jump, including tall portrait viewports.
+            origin: [
+                (page.size[0] - extent[0] / zoom) / 2.,
+                ((page.size[1] - extent[1] / zoom) / 2.).min(-24. / zoom),
+            ],
             zoom,
         };
         self.changed(time);

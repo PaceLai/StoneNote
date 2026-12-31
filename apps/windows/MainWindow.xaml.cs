@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
         };
         Root.SizeChanged += (_, _) =>
         {
+            PaperPanel.Width = Math.Clamp(Root.ActualWidth * 0.48, 312, 354);
             FitTopStrip();
         };
         Host.Loaded += (_, _) =>
@@ -104,6 +105,10 @@ public sealed partial class MainWindow : Window
         shortcut.Invoked += (_, args) =>
         {
             if (dialogOpen) return;
+            if (PaperPanel.Visibility == Visibility.Visible) {
+                if (key == VirtualKey.Escape) { FinishPaper(3); args.Handled = true; }
+                return;
+            }
             // Preserve text editing in the picker and page fields. Function
             // keys remain available even while the page number has focus.
             if (key != VirtualKey.S && key != VirtualKey.O && (key is VirtualKey.B or VirtualKey.E or VirtualKey.V or VirtualKey.Delete || ctrl) &&
@@ -175,6 +180,7 @@ public sealed partial class MainWindow : Window
                 }
                 finally { Marshal.Release(native); }
                 if (session == 0) { Fail(Message()); return; }
+                InitPaper();
                 queue.TryEnqueue(StartRecovery);
             }
             catch (Exception ex) { Fail(ex.Message); return; }
@@ -203,7 +209,7 @@ public sealed partial class MainWindow : Window
             var flags = (FrameFlags)result;
             UpdateObjectTools(flags);
             UpdateEditBar();
-            if (sn_context(session, out double cx, out double cy) != 0 && !dialogOpen)
+            if (sn_context(session, out double cx, out double cy) != 0 && !dialogOpen && PaperPanel.Visibility != Visibility.Visible)
                 queue.TryEnqueue(() => PasteMenu(cx, cy));
             if ((flags & FrameFlags.Retry) != 0 && !retry.IsEnabled) retry.Start();
             bool isPaged = (flags & FrameFlags.Paged) != 0;

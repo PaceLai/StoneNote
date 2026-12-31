@@ -163,6 +163,61 @@ fn infinite_canvas_composes_overlapping_objects_history_and_live_ink() {
 }
 
 #[test]
+fn paper_partial_repairs_restore_pattern_and_tint_under_transparent_images() {
+    use stonenote_core::paper::{Palette, PaperPreset, PaperScope};
+    let mut s = scene(TextureFormat::Rgba8Unorm);
+    let [_, _, png] = sources();
+    assert!(s.replace_media(&[&raster(&png)]));
+    for (paged, preset) in [
+        (false, PaperPreset::Blank),
+        (false, PaperPreset::Grid),
+        (true, PaperPreset::Grid),
+    ] {
+        let mut c = if paged {
+            Canvas::paged(&[PageSize::new([200., 110.]).unwrap(); 2]).unwrap()
+        } else {
+            Canvas::default()
+        };
+        let page = usize::from(paged);
+        let mut style = preset.style();
+        style.colors = Palette::Midnight.colors();
+        assert!(c.set_paper_style(PaperScope::Page(page), style));
+        let y = if paged { 134. } else { 0. };
+        stroke(&mut c, GLASS, &[[5., y + 30.], [150., y + 30.]]);
+        let bare = snapshot_at(&mut s, &c, None, 1.25);
+        let placement = Placement {
+            x_axis: [60., 0.],
+            y_axis: [0., 80.],
+            ..Default::default()
+        };
+        let id = c.insert_object(page, png.clone(), placement).unwrap();
+        let over = snapshot_at(&mut s, &c, None, 1.25);
+        assert_ne!(over, bare);
+        let uploads = s.paper.uploads;
+        let draws = s.paper.draws;
+        s.set_interaction(
+            Some((
+                id,
+                Placement {
+                    origin: [600., 0.],
+                    ..placement
+                },
+            )),
+            None,
+        );
+        let away = snapshot_at(&mut s, &c, None, 1.25);
+        assert_eq!(s.paper.uploads, uploads);
+        assert_eq!(s.paper.draws, draws + 1);
+        assert_eq!(s.plan.repairs, 1);
+        assert!(away == bare, "paper not restored after moving image");
+        s.set_interaction(None, None);
+        assert!(snapshot_at(&mut s, &c, None, 1.25) == over);
+        assert!(c.remove_object(page, id));
+        assert!(snapshot_at(&mut s, &c, None, 1.25) == bare);
+    }
+}
+
+#[test]
 fn paged_background_rotated_crop_paper_edges_and_reopen() {
     let mut s = scene(TextureFormat::Rgba8Unorm);
     let [first, second, png] = sources();
@@ -262,6 +317,8 @@ fn late_tile_repairs_only_intersecting_history_and_preserves_live_prefix() {
     let rx = enable(&mut s);
     let [_, pdf, _] = sources();
     let mut c = Canvas::default();
+    use stonenote_core::paper::{PaperPreset, PaperScope};
+    assert!(c.set_paper_style(PaperScope::Page(0), PaperPreset::Grid.style()));
     c.insert_object(0, pdf.clone(), Placement::default())
         .unwrap();
     stroke(&mut c, GLASS, &[[5., 40.], [320., 40.]]);
@@ -534,7 +591,7 @@ fn pen_up_in_the_upload_frame_composes_once_across_two_placements() {
 }
 
 #[test]
-#[ignore = "creates a trusted V3 fixture for host wake and PixelCopy tests"]
+#[ignore = "creates a trusted V4 fixture for host wake and PixelCopy tests"]
 fn export_media_note() {
     let dir = std::path::PathBuf::from(std::env::var_os("STONENOTE_INTEROP_DIR").unwrap());
     std::fs::create_dir_all(&dir).unwrap();

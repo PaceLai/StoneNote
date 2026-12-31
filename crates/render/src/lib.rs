@@ -7,6 +7,7 @@ use stonenote_core::{
 };
 mod media;
 pub use media::MediaStatus;
+mod paper;
 mod plan;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -115,6 +116,7 @@ pub struct Scene {
     device: Device,
     queue: Queue,
     composite: composite::Composite,
+    paper: paper::Paper,
     layers: Option<composite::Layers>,
     media: Option<media::Layer>,
     cache: Cache,
@@ -135,6 +137,7 @@ impl Scene {
             frame: None,
             lines: None,
             cursor: cursor::Cursor::new(&device, format),
+            paper: paper::Paper::new(&device),
             composite: composite::Composite::new(&device, format),
             cameras: vertex_buffer(&device, 4096),
             quads: vertex_buffer(&device, 1024),
@@ -206,6 +209,8 @@ impl Scene {
                 ..Default::default()
             };
             self.plan.rebuild_sheets(c, key);
+            self.paper
+                .prepare(&self.device, &self.queue, c, &self.plan.sheets, key.dpi);
         }
         let damage = self.media.as_mut().map_or_else(Vec::new, |m| {
             if edited.is_some() && !m.track_ink() {
@@ -334,33 +339,19 @@ impl Scene {
         let layers = self.layers.as_ref().unwrap();
         let n = self.plan.batches.len() - usize::from(self.plan.live);
         let (history, live) = self.plan.batches.split_at(n);
-        let paper = c.layout().is_paged();
         let has_media = self.media.as_ref().is_some_and(media::Layer::has_draws);
-        if !damage.is_empty() || (rebuild && (paper || has_media || history.is_empty())) {
-            let desk = Color {
-                r: 0.89,
-                g: 0.91,
-                b: 0.92,
-                a: 1.,
-            };
-            let background = if paper { desk } else { Color::WHITE };
+        let clear_with_ink =
+            rebuild && !self.paper.draw_on_rebuild && !has_media && !history.is_empty();
+        if !damage.is_empty() || (rebuild && !clear_with_ink) {
             let load = if rebuild {
-                LoadOp::Clear(background)
+                LoadOp::Clear(self.paper.clear)
             } else {
                 LoadOp::Load
             };
             let mut pass = composite::pass(&mut encoder, &layers.history, load);
-            if !damage.is_empty() {
-                self.composite.paper(
-                    &mut pass,
-                    self.plan
-                        .sheets
-                        .iter()
-                        .flat_map(|s| damage.iter().filter_map(|&r| plan::intersect(r, s.clip))),
-                );
-            } else if paper {
-                self.composite
-                    .paper(&mut pass, self.plan.sheets.iter().map(|s| s.clip));
+            if self.paper.draw_on_rebuild || !damage.is_empty() {
+                self.paper
+                    .paint(&mut pass, &self.composite.paper, &self.plan.sheets, &damage);
             }
             if let Some(media) = &self.media {
                 media.paint(&mut pass, &damage);
@@ -375,8 +366,8 @@ impl Scene {
                 &layers.mask
             };
             self.cover(&mut encoder, mask, page.clone());
-            let load = if rebuild && !paper && !has_media && i == 0 {
-                LoadOp::Clear(Color::WHITE)
+            let load = if clear_with_ink && i == 0 {
+                LoadOp::Clear(self.paper.clear)
             } else {
                 LoadOp::Load
             };

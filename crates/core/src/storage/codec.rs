@@ -1,11 +1,15 @@
-//! Internal V3 ink block. All numbers little-endian. CRC covers chunks.
-//! META contains appearance, view and ordered paper sizes (zero = infinite).
+//! Internal V4 ink block. All numbers little-endian. CRC covers chunks.
+//! META contains appearance, view and ordered sizes and styles (zero sizes = infinite).
 //! One PAGE per surface, including empty ones. No Rust layouts on disk.
 use super::*;
+use crate::paper::{PaperColors, PaperPattern, PaperStyle};
+
 use crate::{BlendMode, Point, Stroke};
 use std::io::{Error, ErrorKind::InvalidData, Result};
 use stonenote_ink::{Brush, Geometry};
 
+// Tag, three RGB triples, opacity and six little-endian f32 dimensions.
+pub(super) const PAPER_BYTES: usize = 1 + 9 + 1 + 6 * 4;
 const SAMPLE_BYTES: usize = 33;
 const PIECE_BYTES: usize = 38 + 32;
 pub(crate) const LIMIT: usize = 1 << 30;
@@ -39,7 +43,11 @@ fn valid_width(min: f64, max: f64) -> bool {
 /// overlapping support intervals as Writer::page share a sample group.
 pub(super) fn ink_bytes(canvas: &Canvas) -> u64 {
     let mut total = 50 + 16 * canvas.layout().page_count() as u64;
+    if canvas.layout().is_paged() {
+        total += PAPER_BYTES as u64; // document default
+    }
     for page in &canvas.document.contents {
+        total += PAPER_BYTES as u64;
         total += 8;
         let mut previous = None;
         for stroke in page.ink.strokes() {
@@ -87,6 +95,36 @@ impl Writer {
         size(self.0.len())?;
         let len = (self.0.len() - at - 4) as u32;
         self.0[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        Ok(())
+    }
+    fn paper(&mut self, style: PaperStyle, paged: bool) -> Result<()> {
+        use PaperPattern::*;
+        check(style.valid_for(paged))?;
+        let (tag, fields) = match style.pattern {
+            Blank => (0, [0.; 4]),
+            Ruled => (1, [0.; 4]),
+            Grid => (2, [0.; 4]),
+            Dotted => (3, [0.; 4]),
+            ChineseLetter {
+                margin_mm,
+                header_mm,
+            } => (4, [margin_mm, header_mm, 0., 0.]),
+            AmericanRuled { margin_mm } => (5, [margin_mm, 0., 0., 0.]),
+            Cornell {
+                margin_mm,
+                header_mm,
+                cue_mm,
+                summary_mm,
+            } => (6, [margin_mm, header_mm, cue_mm, summary_mm]),
+        };
+        self.0.push(tag);
+        self.0.extend(style.colors.background);
+        self.0.extend(style.colors.primary);
+        self.0.extend(style.colors.accent);
+        self.0.push(style.colors.opacity);
+        for value in [style.spacing_mm, style.mark_mm].into_iter().chain(fields) {
+            self.0.extend(value.to_le_bytes());
+        }
         Ok(())
     }
     fn style(&mut self, style: StrokeStyle) -> Result<()> {
@@ -157,9 +195,17 @@ pub(super) fn encode(doc: &Snapshot) -> Result<Vec<u8>> {
         w.point(doc.view.origin);
         w.number(doc.view.zoom);
         w.u32(doc.sizes.len() as u32);
+        let paged = !doc.sizes.is_empty();
+        check(doc.default_paper.is_some() == paged && doc.papers.len() == doc.sizes.len().max(1))?;
+        if let Some(style) = doc.default_paper {
+            w.paper(style, true)?;
+        }
         for page in &doc.sizes {
             check(valid_point(page.dimensions()))?;
             w.point(page.dimensions());
+        }
+        for &style in &doc.papers {
+            w.paper(style, paged)?;
         }
         Ok(())
     })?;
@@ -203,6 +249,51 @@ impl<'a> Reader<'a> {
         check(self.take(4)? == tag)?;
         let n = self.count()?;
         Ok(Self(self.take(n)?))
+    }
+    fn paper(&mut self, paged: bool) -> Result<PaperStyle> {
+        use PaperPattern::*;
+        let tag = self.take(1)?[0];
+        let colors = PaperColors {
+            background: self.bytes()?,
+            primary: self.bytes()?,
+            accent: self.bytes()?,
+            opacity: self.take(1)?[0],
+        };
+        let mut fields = [0.; 6];
+        for value in &mut fields {
+            *value = f32::from_le_bytes(self.bytes()?);
+        }
+        let [
+            spacing_mm,
+            mark_mm,
+            margin_mm,
+            header_mm,
+            cue_mm,
+            summary_mm,
+        ] = fields;
+        let pattern = match tag {
+            0..=3 if fields[2..] == [0.; 4] => [Blank, Ruled, Grid, Dotted][tag as usize],
+            4 if fields[4..] == [0.; 2] => ChineseLetter {
+                margin_mm,
+                header_mm,
+            },
+            5 if fields[3..] == [0.; 3] => AmericanRuled { margin_mm },
+            6 => Cornell {
+                margin_mm,
+                header_mm,
+                cue_mm,
+                summary_mm,
+            },
+            _ => return Err(invalid()),
+        };
+        let style = PaperStyle {
+            pattern,
+            colors,
+            spacing_mm,
+            mark_mm,
+        };
+        check(style.valid_for(paged))?;
+        Ok(style)
     }
     fn style(&mut self) -> Result<StrokeStyle> {
         let pressure = self.flag()?;
@@ -289,20 +380,30 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Canvas> {
     };
     check(valid_view(view, gamma))?;
     let count = meta.count()?;
-    check(meta.0.len().is_multiple_of(16) && count == meta.0.len() / 16 && count <= r.0.len() / 8)?;
+    // One style for the infinite surface or a default plus one per sheet.
+    let remaining = meta.0.len().checked_sub(PAPER_BYTES).ok_or_else(invalid)?;
+    check(
+        remaining.is_multiple_of(16 + PAPER_BYTES)
+            && count == remaining / (16 + PAPER_BYTES)
+            && count.max(1) <= r.0.len() / 8,
+    )?;
     let mut c = if count == 0 {
         Canvas::default()
     } else {
+        let default_paper = meta.paper(true)?;
         let mut sizes = Vec::with_capacity(count);
         for _ in 0..count {
             sizes.push(PageSize::new(meta.point()?).ok_or_else(invalid)?);
         }
-        Canvas::paged(&sizes).ok_or_else(invalid)?
+        let mut canvas = Canvas::paged(&sizes).ok_or_else(invalid)?;
+        canvas.document.default_paper = default_paper;
+        canvas
     };
     for page in c.document.contents_mut() {
+        page.paper = meta.paper(count != 0)?;
         r.chunk(b"PAGE")?.page(&mut page.ink.strokes)?;
     }
-    check(r.0.is_empty())?;
+    check(meta.0.is_empty() && r.0.is_empty())?;
     c.view = view;
     c.changed(0);
     c.appearance = Appearance {

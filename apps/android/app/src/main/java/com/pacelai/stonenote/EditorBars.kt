@@ -108,22 +108,35 @@ internal fun DocumentBar(model: CanvasModel) {
                             },
                             trailingIcon = { if (pages.paged == paged) Symbol(Glyph.Tick, Accent, 18) })
                     }
+                    if (!pages.paged) DropdownMenuItem(text = { Text("纸张样式") },
+                        enabled = model.status == null && !model.files.busy, onClick = { dismiss(); model.paper.open() })
                     HorizontalDivider(color = Edge)
                     DropdownMenuItem(text = { Text(if (pages.paged) "清空本页" else "清空画布", color = Color(0xFFAF362E)) },
                         enabled = model.status == null, onClick = { dismiss(); clear = true })
                 }
-                if (pages.paged) {
+                if (pages.paged && width >= 630) {
                     PageControls(model, Modifier.weight(1f))
                 } else Spacer(Modifier.weight(1f))
                 if (width >= (if (pages.paged) 1060 else 650)) {
                     DocumentName(model, Modifier.widthIn(max = 170.dp))
                     VerticalDivider(Modifier.padding(horizontal = 18.dp).height(20.dp), color = Edge)
                 }
-                if (width >= 630 || !pages.paged) Text("手指书写", fontSize = 14.sp)
+                if (width >= 630 || !pages.paged && width >= 384) Text("手指书写", fontSize = 14.sp)
                 Switch(model.fingerWriting, { model.toggleFingerWriting() },
                     Modifier.padding(start = 6.dp).scale(.82f).semantics { contentDescription = "手指书写开关" },
                     enabled = model.status == null,
                     colors = SwitchDefaults.colors(checkedTrackColor = Accent))
+            }
+            // Keep SurfaceView dimensions stable across document switches.
+            if (width < 630) {
+                if (pages.paged) PageControls(model, Modifier.fillMaxWidth().height(48.dp))
+                else Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    DocumentName(model, Modifier.weight(1f))
+                    TextButton({ model.paper.open() }, enabled = model.status == null && !model.files.busy) {
+                        Text("画布背景", color = Accent)
+                    }
+                }
             }
             HorizontalDivider(color = Edge)
         }
@@ -156,6 +169,7 @@ internal fun FloatingTools(model: CanvasModel) {
     if (model.status != null) return
     var bar by remember { mutableStateOf(IntSize.Zero) }
     BoxWithConstraints(Modifier.fillMaxSize().padding(10.dp)) {
+        val available = maxWidth
         val dx = (constraints.maxWidth - bar.width).coerceAtLeast(0)
         val dy = (constraints.maxHeight - bar.height).coerceAtLeast(0)
         val mainX = (dx * fx).roundToInt()
@@ -186,7 +200,13 @@ internal fun FloatingTools(model: CanvasModel) {
                             x = center.x + i * 3.5.dp.toPx(), y = center.y + j * 7.dp.toPx()))
                     }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                if (available < 530.dp) {
+                    // Keep the grip movable and undo reachable on portrait phones.
+                    FlowRow(Modifier.widthIn(max = minOf(296.dp, available - 64.dp)),
+                        itemVerticalAlignment = Alignment.CenterVertically) {
+                        ToolButtons(model, compact = true)
+                    }
+                } else Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                     ToolButtons(model)
                 }
             }
@@ -210,7 +230,7 @@ private fun Action(label: String, active: Boolean = false, enabled: Boolean = tr
 }
 
 @Composable
-private fun ToolButtons(model: CanvasModel) {
+private fun ToolButtons(model: CanvasModel, compact: Boolean = false) {
     val preset = model.current
     val tool = preset.tool
     val selecting = model.history.selecting
@@ -269,13 +289,13 @@ private fun ToolButtons(model: CanvasModel) {
         val shape = listOf("点选", "矩形套索", "自由套索")[state.shape]
         val prefix = listOf("", "添加 · ", "减少 · ")[state.operation]
         val filter = listOf("", "仅笔迹", "仅图片", "笔迹和图片", "仅 PDF", "笔迹和 PDF", "图片和 PDF", "")[state.types]
-        TextButton(onClick = { panel = Panel.Selection }) {
+        if (!compact) TextButton(onClick = { panel = Panel.Selection }) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(prefix + shape, color = Accent)
                 if (filter.isNotEmpty()) Text(filter, color = Muted, fontSize = 11.sp)
             }
         }
-        if (count > 0) Text("已选 $count" + if (count == 32767) "+" else "", fontSize = 13.sp, color = Muted)
+        if (!compact && count > 0) Text("已选 $count" + if (count == 32767) "+" else "", fontSize = 13.sp, color = Muted)
         MenuButton(if (state.selected) "对象" else "选区") { close ->
             DropdownMenuItem(text = { Text("粘贴") }, onClick = { close(); model.files.clip(ClipAction.Paste) })
             if (remember { model.files.clipboard.editable() }) {

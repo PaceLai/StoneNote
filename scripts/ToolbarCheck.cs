@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         try
         {
             if (Path.GetDirectoryName(toolbarFile) != App.UserFolder || recoveryRoot != Path.Combine(App.UserFolder, "Recovery")
-                || !App.UserFolder.StartsWith(AppContext.BaseDirectory))
+                || Path.GetDirectoryName(paperFile) != App.UserFolder || !App.UserFolder.StartsWith(AppContext.BaseDirectory))
                 throw new Exception("Check paths must be isolated.");
             if (prefs.ColorCount != 6 || prefs.ShowStatus) throw new Exception("Expected fresh toolbar defaults.");
             for(int i=0;i<100 && (session==0||fileBusy||layout.Width==0);i++) await Task.Delay(100);
@@ -117,7 +117,9 @@ public sealed partial class MainWindow
             var stored=System.Text.Json.JsonSerializer.Deserialize<ToolbarPreferences>(File.ReadAllText(toolbarFile));
             Check(stored!.ColorCount==4 && stored.Widths[0][1]==5.7,"preferences");
             prefs=new ToolbarPreferences {ShowStatus=true};BuildToolbars();
-            Invoke("Switch");await Task.Delay(200);Check(paged,"paged");Invoke("Switch");
+            Invoke("Switch");await Task.Delay(200);Check(paged,"paged");Invoke("Paper");await Task.Delay(130);
+            Check(FreeStrip.Visibility==Visibility.Collapsed,"paper hides toolbars");FinishPaper(3);await Task.Delay(150);
+            Check(FreeStrip.Visibility==Visibility.Visible,"restored");Invoke("Switch");
             AppWindow.Resize(new Windows.Graphics.SizeInt32(540,500));await Task.Delay(550);
             Check(visibleTools<prefs.Top.Count&&Overflow.Visibility==Visibility.Visible,"overflow");
             AppWindow.Resize(new Windows.Graphics.SizeInt32(Px(1140),Px(780)));await Task.Delay(380);

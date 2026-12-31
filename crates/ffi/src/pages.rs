@@ -60,6 +60,17 @@ pub(super) fn decode(op: i32, [x, y, z]: [f64; 3]) -> Option<Command> {
     })
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn sn_paper(
+    s: &mut Session,
+    op: i32,
+    scope: i32,
+    fields: &mut stonenote_session::paper::Fields,
+) -> i32 {
+    let extent = [s.area[2], s.area[3]].map(|n| n as f64 / s.dpi);
+    i32::from(s.edit.paper_panel(op, scope, fields, super::now(), extent))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

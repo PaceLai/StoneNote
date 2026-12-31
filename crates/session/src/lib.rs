@@ -4,14 +4,24 @@
 mod documents;
 mod input;
 pub mod media;
+pub mod paper;
 use documents::Document;
 pub use documents::StagedDocument;
 pub use input::{
     InputMode, PenBindings, PenButtons, Phase, Pointer, PointerSample, PointerTool, Tilt,
 };
 use std::num::NonZeroU64;
+use stonenote_core::paper::{PaperScope, PaperStyle};
 use stonenote_core::{Canvas, PageFit, PageSize, Point, StrokeId, StrokeStyle, Tool};
 use stonenote_ink::{Geometry, Pressure};
+
+/// Captured before opening a native picker. Never redirect a pending
+/// selection to another sheet after a layout change or document switch.
+#[derive(Clone, Copy)]
+pub struct PaperTarget {
+    layout: u64,
+    scope: PaperScope,
+}
 
 /// Commands that may need to reposition the view. Indices are zero-based.
 pub enum Command {
@@ -38,6 +48,7 @@ pub struct Session {
     input_mode: InputMode,
     redraw: bool,
     selection: media::Selection,
+    paper: paper::Picker,
     preview: Option<media::Preview>,
 }
 
@@ -61,12 +72,42 @@ impl Session {
             input_mode,
             redraw: true,
             selection: Default::default(),
+            paper: Default::default(),
             preview: None,
         }
     }
 
     pub fn canvas(&self) -> &Canvas {
         &self.current.canvas
+    }
+
+    pub fn paper_target(&self, scope: PaperScope) -> Option<PaperTarget> {
+        let canvas = self.canvas();
+        match scope {
+            PaperScope::Page(i) => {
+                canvas.paper_style(i)?;
+            }
+            PaperScope::AllOrdinary | PaperScope::NewPages | PaperScope::AllAndNew => {
+                canvas.new_page_style()?;
+            }
+        }
+        Some(PaperTarget {
+            layout: canvas.layout().id(),
+            scope,
+        })
+    }
+
+    pub fn set_paper_style(&mut self, target: PaperTarget, style: PaperStyle) -> bool {
+        if self.paper.open()
+            || self.active_pointer.is_some()
+            || self.transforming()
+            || self.canvas().layout().id() != target.layout
+        {
+            return false;
+        }
+        let changed = self.current.canvas.set_paper_style(target.scope, style);
+        self.redraw |= changed;
+        changed
     }
 
     pub fn cursor(&self) -> Option<Point> {
@@ -178,6 +219,9 @@ impl Session {
     /// Keep the edited page visible after structural edits, including history
     /// replay. Switching documents instead restores the destination's own view.
     pub fn command(&mut self, command: Command, time: u64, extent: Point) -> bool {
+        if self.paper.open() {
+            return false;
+        }
         use Command::*;
         self.deselect();
         let c = &mut self.current.canvas;

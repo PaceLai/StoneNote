@@ -96,9 +96,26 @@ impl Canvas {
 
     /// Zero-based insertion position. The page count appends at the end.
     pub fn insert_page(&mut self, index: usize, size: PageSize) -> bool {
+        self.insert_styled_page(index, size, self.document.default_paper)
+    }
+    pub fn insert_styled_page(
+        &mut self,
+        index: usize,
+        size: PageSize,
+        paper: crate::paper::PaperStyle,
+    ) -> bool {
+        if !paper.valid_for(true) {
+            return false;
+        }
         self.change_pages(PageEdit::Insert(
             index,
-            vec![(size, PageContent::default())],
+            vec![(
+                size,
+                PageContent {
+                    paper,
+                    ..Default::default()
+                },
+            )],
         ))
     }
     pub fn remove_page(&mut self, index: usize) -> bool {

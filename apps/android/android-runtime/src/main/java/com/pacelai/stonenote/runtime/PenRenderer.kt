@@ -43,6 +43,22 @@ class PenRenderer(changed: () -> Unit, private val pagesChanged: (PageInfo) -> U
         ui.post { pagesChanged(info) }
     }
 
+    // Send a private copy. Never share mutable Compose state with the Vulkan worker.
+    fun paper(op: Int, fields: DoubleArray, scope: Int = 0, done: (DoubleArray?) -> Unit = {}) {
+        require(fields.size == 16)
+        val buffer = ByteBuffer.allocateDirect(128).order(ByteOrder.nativeOrder())
+        buffer.asDoubleBuffer().put(fields)
+        handler.post {
+            val ok = (op != 0 || open) && NativeInk.paper(op, scope, buffer, SystemClock.uptimeNanos()) > 0
+            if (ok && open && op in 0..5) {
+                schedule()
+                if (op != 1) { publishPages(); publishHistory() }
+            }
+            val result = if (ok) DoubleArray(16).also { buffer.asDoubleBuffer().get(it) } else null
+            ui.post { done(result) }
+        }
+    }
+
     fun page(action: PageAction, source: PageInfo, destination: Int = source.index,
              width: Double = source.widthMm, height: Double = source.heightMm) {
         if (!ready) return

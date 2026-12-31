@@ -6,6 +6,7 @@ use stonenote_ink::{Geometry, Pressure, Sweep};
 
 #[derive(Default)]
 pub(super) struct PageContent {
+    pub paper: crate::paper::PaperStyle,
     pub ink: InkContent,
     pub groups: crate::elements::Groups,
     pub media: crate::media::Media,
@@ -16,6 +17,7 @@ pub(super) struct PageContent {
 pub(super) struct Document {
     pub(super) contents: Vec<PageContent>,
     pub layout: Layout,
+    pub default_paper: crate::paper::PaperStyle,
     pub(super) history: History,
     pub(super) originals: crate::media::Originals,
 }
@@ -34,6 +36,7 @@ impl Document {
         Self {
             contents: (0..count).map(|_| PageContent::default()).collect(),
             layout,
+            default_paper: Default::default(),
             history: History::default(),
             originals: Default::default(),
         }
@@ -151,7 +154,12 @@ impl Document {
         self.history.media_changed(page, inverse, id);
     }
     pub fn replay(&mut self, redo: bool, target: &mut usize) -> bool {
-        self.history
-            .replay(redo, &mut self.contents, &mut self.layout, target)
+        self.history.replay(
+            redo,
+            &mut self.contents,
+            &mut self.layout,
+            &mut self.default_paper,
+            target,
+        )
     }
 }

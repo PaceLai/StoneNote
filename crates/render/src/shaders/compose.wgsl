@@ -5,9 +5,6 @@
     let xy = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
     return vec4f(xy[i], 0, 1);
 }
-@fragment fn paper() -> @location(0) vec4f {
-    return vec4f(1.0);
-}
 @fragment fn restore(@builtin(position) p: vec4f) -> @location(0) vec4f {
     return textureLoad(source, vec2i(p.xy), 0);
 }

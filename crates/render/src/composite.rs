@@ -8,7 +8,7 @@ pub(super) struct Composite {
     pub coverage: RenderPipeline,
     ink: [RenderPipeline; 2],
     restore: RenderPipeline,
-    paper: RenderPipeline,
+    pub paper: RenderPipeline,
     pub format: TextureFormat,
 }
 
@@ -110,11 +110,20 @@ impl Composite {
         let ink = [normal, multiply]
             .map(|blend| make(&color, "quad", "compose", &rects, format, Some(blend)));
         let restore = make(&color, "fullscreen", "restore", &[], format, None);
+        let paper = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Paper patterns"),
+            source: ShaderSource::Wgsl(include_str!("shaders/paper.wgsl").into()),
+        });
+        let sheets = [Some(VertexBufferLayout {
+            array_stride: crate::paper::STRIDE,
+            step_mode: VertexStepMode::Instance,
+            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4],
+        })];
         Self {
             coverage,
             ink,
             restore,
-            paper: make(&color, "fullscreen", "paper", &[], format, None),
+            paper: make(&paper, "sheet", "paper", &sheets, format, None),
             format,
         }
     }
@@ -164,14 +173,6 @@ impl Composite {
         let view = Self::texture(d, size, "Stroke masks", MASK);
         let masks = self.ink.each_ref().map(|p| Self::bind(d, p, &view));
         Mask { view, masks }
-    }
-
-    pub fn paper(&self, pass: &mut RenderPass<'_>, clips: impl Iterator<Item = crate::plan::Rect>) {
-        pass.set_pipeline(&self.paper);
-        for [l, t, r, b] in clips {
-            pass.set_scissor_rect(l, t, r - l, b - t);
-            pass.draw(0..3, 0..1);
-        }
     }
 
     pub fn restore(&self, pass: &mut RenderPass<'_>, layers: &Layers) {

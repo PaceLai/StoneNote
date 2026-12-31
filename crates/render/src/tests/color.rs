@@ -4,6 +4,8 @@ use stonenote_ink::{Brush, Pressure};
 
 #[path = "media.rs"]
 mod media;
+#[path = "paper.rs"]
+mod paper;
 
 const RED: StrokeStyle = StrokeStyle {
     brush: Brush::Fixed { width: 12. },

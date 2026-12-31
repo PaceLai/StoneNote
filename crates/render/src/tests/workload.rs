@@ -7,6 +7,16 @@ use stonenote_ink::Brush;
 
 #[test]
 fn cached_writing_after_a_thousand_strokes() {
+    cached_writing(false);
+}
+
+#[test]
+fn cached_writing_after_a_thousand_strokes_on_grid_paper() {
+    cached_writing(true);
+}
+
+fn cached_writing(grid: bool) {
+    use stonenote_core::paper::{PaperPreset, PaperScope};
     let adapter =
         pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
     let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default())).unwrap();
@@ -45,6 +55,9 @@ fn cached_writing_after_a_thousand_strokes() {
         ms
     };
     let mut c = Canvas::default();
+    if grid {
+        assert!(c.set_paper_style(PaperScope::Page(0), PaperPreset::Grid.style()));
+    }
     for i in 0..1000 {
         c.set_pen_style(StrokeStyle {
             brush: Brush::Fixed { width: 3. },
@@ -73,6 +86,9 @@ fn cached_writing_after_a_thousand_strokes() {
             replan.push(ms);
         }
     }
+    let paper = (s.paper.uploads, s.paper.draws);
+    assert!(paper.0 > 0);
+    assert_eq!(paper.1, if grid { paper.0 } else { 0 });
     for i in 0..56 {
         for j in 0..3 {
             c.contact(1, i * 3 + j, [100. + (i * 3 + j) as f64, 80.], None, false);
@@ -98,10 +114,11 @@ fn cached_writing_after_a_thousand_strokes() {
         c.contact(1, 201 + i, [50., 120.], None, false);
         frame(&mut s, &c);
     }
+    assert_eq!((s.paper.uploads, s.paper.draws), paper);
     for (label, mut times) in [("rebuild", replan), ("live", live), ("finish", finish)] {
         times.sort_by(f64::total_cmp);
         eprintln!(
-            "{label} CPU submit ms P50 {:.4} P95 {:.4}",
+            "grid={grid} {label} CPU submit ms P50 {:.4} P95 {:.4}",
             times[23], times[45]
         );
     }

@@ -53,17 +53,26 @@ class CanvasTest {
         get() = window.decorView.allViews.filterIsInstance<SurfaceView>().single()
 
     private fun copy(scenario: ActivityScenario<MainActivity>, bitmap: Bitmap) {
-        val done = CountDownLatch(1)
-        var status = -1
-        scenario.onActivity {
-            assertNull(it.editor.renderer.error)
-            PixelCopy.request(it.canvas, bitmap, { result ->
-                status = result
-                done.countDown()
-            }, Handler(Looper.getMainLooper()))
+        // The Vulkan surface can be between generations during configuration changes.
+        // Retry only an empty source, never a failed copy or an unexpected pixel.
+        repeat(10) {
+            val done = CountDownLatch(1)
+            var status = -1
+            scenario.onActivity {
+                assertNull(it.editor.renderer.error)
+                PixelCopy.request(it.canvas, bitmap, { result ->
+                    status = result
+                    done.countDown()
+                }, Handler(Looper.getMainLooper()))
+            }
+            assertTrue(done.await(4, TimeUnit.SECONDS))
+            if (status != PixelCopy.ERROR_SOURCE_NO_DATA) {
+                assertEquals(PixelCopy.SUCCESS, status)
+                return
+            }
+            Thread.sleep(25)
         }
-        assertTrue(done.await(4, TimeUnit.SECONDS))
-        assertEquals(PixelCopy.SUCCESS, status)
+        error("No Vulkan frame available for PixelCopy")
     }
 
     private fun checkFrame(scenario: ActivityScenario<MainActivity>): CanvasModel {
@@ -72,6 +81,54 @@ class CanvasTest {
         copy(scenario, bitmap)
         assertEquals(Color.WHITE, bitmap.getPixel(24, 24))
         return editor
+    }
+
+    @Test fun paperLibraryRestoresLandscapeTemplateInNewSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("paper-v1", android.content.Context.MODE_PRIVATE)
+        val prior = prefs.getString("pages", null)
+        val key = "landscape-" + System.nanoTime()
+        fun waitFor(test: () -> Boolean) {
+            repeat(200) { if (test()) return; Thread.sleep(25) }
+            error("Paper operation did not complete")
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val m = ready(scenario)
+                scenario.onActivity { m.renderer.page(PageAction.SwitchCanvas, m.pages) }
+                awaitPages(scenario, 1, 1)
+                scenario.onActivity { m.renderer.page(PageAction.Resize, m.pages, width = 297.0, height = 210.0) }
+                waitFor { kotlin.math.abs(m.pages.widthMm - 297.0) < 0.001 }
+                scenario.onActivity { m.paper.open() }
+                waitFor { m.paper.valid }
+                scenario.onActivity { m.paper.use(m.paper.presets.getValue(7)) }
+                waitFor { m.paper.valid }
+                scenario.onActivity {
+                    m.paper.name = key
+                    m.paper.save()
+                    m.paper.setDefault(true)
+                    m.paper.finish(3)
+                }
+                waitFor { !m.paper.visible }
+                scenario.onActivity { m.renderer.perform(Edit.Undo) }
+                waitFor { !m.history.canUndo }
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val m = ready(scenario)
+                assertEquals(297.0, m.paper.favorites.getValue(key)[11], 0.0001)
+                scenario.onActivity { m.renderer.page(PageAction.SwitchCanvas, m.pages) }
+                awaitPages(scenario, 1, 1)
+                assertEquals(297.0, m.pages.widthMm, 0.0001)
+                assertEquals(210.0, m.pages.heightMm, 0.0001)
+                scenario.onActivity { m.paper.open() }
+                waitFor { m.paper.valid }
+                assertEquals(6, m.paper.kind)
+                assertFalse(m.history.canUndo || m.history.modified(true))
+                scenario.onActivity { m.paper.finish(3) }
+            }
+        } finally {
+            prefs.edit().remove("item/$key").putString("pages", prior).commit()
+        }
     }
 
     @Test fun resumeAndRecreateKeepEditor() {
@@ -538,9 +595,16 @@ class CanvasTest {
             val finger = MotionEvent.TOOL_TYPE_FINGER
             scenario.onActivity { a ->
                 with(Pen(a, a.canvas)) {
+                    // FitWhole is width-limited on portrait displays. Put the page gap
+                    // between the 32% and 65% probes in both orientations.
+                    val density = a.resources.displayMetrics.density
+                    val width = a.canvas.width / density
+                    val height = a.canvas.height / density
+                    val pageHeight = minOf(height - 48f, (width - 48f) * 297 / 210)
+                    val end = 85 - (5 + 50 * pageHeight / height).toInt()
                     send(MotionEvent.ACTION_DOWN, 15, 85, tool = finger)
-                    send(MotionEvent.ACTION_MOVE, 15, 30, tool = finger)
-                    send(MotionEvent.ACTION_UP, 15, 30, tool = finger)
+                    send(MotionEvent.ACTION_MOVE, 15, end, tool = finger)
+                    send(MotionEvent.ACTION_UP, 15, end, tool = finger)
                 }
             }
             awaitPages(scenario, 2, 2)

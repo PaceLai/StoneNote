@@ -1,4 +1,4 @@
-//! V3 stores a checksummed manifest, the ink block and the
+//! V4 stores a checksummed manifest, the ink block and the
 //! originals, packed in first-use order without gaps or arbitrary offsets.
 //! Recovery references are private and never resolved from a native file.
 use super::*;
@@ -7,7 +7,7 @@ use crate::{Element, Group, document::PageContent};
 use std::collections::{HashMap, HashSet};
 use std::io::{Error, ErrorKind::InvalidData, Result};
 
-const REF_MAGIC: &[u8; 8] = b"SNREF\x03\r\n";
+const REF_MAGIC: &[u8; 8] = b"SNREF\x04\r\n";
 const ENTRY: usize = 32 + 4 + 8;
 const OBJECT: usize = 4 + 4 + 48 + 1;
 const BLOCK: usize = 64 * 1024;
@@ -31,7 +31,8 @@ fn import_with_limit(
     sheets: usize,
     limit: u64,
 ) -> Option<()> {
-    let added = placements.map(object_cost).sum::<u64>() + (16 + 8 + 9) * sheets as u64;
+    let added = placements.map(object_cost).sum::<u64>()
+        + (16 + 8 + 9 + codec::PAPER_BYTES as u64) * sheets as u64;
     fits([canvas], Some(incoming), added, limit)
 }
 
@@ -46,7 +47,7 @@ pub(crate) fn can_append(canvas: &Canvas, fragment: &Canvas) -> bool {
         [canvas, fragment],
         None,
         0,
-        LIMIT as u64 + 24 + 4 + 9 + 50 + 8,
+        LIMIT as u64 + 24 + 4 + 9 + 50 + 8 + codec::PAPER_BYTES as u64,
     )
     .is_some()
 }

@@ -33,7 +33,7 @@ pub const DOCUMENT_FORMAT: DocumentFormat = DocumentFormat {
     extension: "stonenote",
     mime_type: "application/vnd.stonenote",
     magic: b"SNINK\x1a\r\n",
-    version: 3,
+    version: 4,
 };
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -74,6 +74,8 @@ pub struct Snapshot {
     point: SavePoint,
     view: View,
     sizes: Vec<PageSize>,
+    default_paper: Option<crate::paper::PaperStyle>,
+    papers: Vec<crate::paper::PaperStyle>,
     pages: Vec<Vec<Piece>>,
     media: Vec<crate::media::Media>,
     groups: container::GroupTable,
@@ -131,6 +133,8 @@ impl Canvas {
             point: self.save_point(),
             view: self.view,
             sizes: self.layout().sizes().collect(),
+            default_paper: self.new_page_style(),
+            papers: self.document.contents.iter().map(|c| c.paper).collect(),
             pages,
             groups: container::GroupTable::capture(&self.document.contents),
             media: self
