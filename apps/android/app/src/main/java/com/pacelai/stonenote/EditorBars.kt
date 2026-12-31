@@ -2,7 +2,7 @@ package com.pacelai.stonenote
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -19,12 +18,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -36,11 +34,23 @@ import kotlin.math.roundToInt
 
 internal val Ink = Color(0xFF202D38)
 internal val Accent = Color(0xFF006B61)
-private val Highlight = Color(0xFFDCF4EC)
-private val Edge = Color(0xFFE1E7EA)
+internal val Highlight = Color(0xFFDCF4EC)
+internal val Edge = Color(0xFFE1E7EA)
 internal val Muted = Color(0xFF5A6976)
 
 internal enum class Glyph(data: String) {
+    Layout("M4 4H20V20H4Z M4 10H20 M9 10V20"),
+    More("M4 12h1 M11.5 12h1 M19 12h1"),
+    Open("M3 18V5H10L12 8H20V11 M3 19L6 11H22L19 19Z"),
+    Save("M4 3H17L21 7V21H4Z M8 3V10H16V3 M8 21V14H17V21"),
+    Insert("M20 12V4H3V20H12 M3 16L9 10L14 15L17 12 M18 14V22 M14 18H22"),
+    Cut("M10 7A3.5 3.5 0 1 1 3 7A3.5 3.5 0 1 1 10 7 M10 17A3.5 3.5 0 1 1 3 17A3.5 3.5 0 1 1 10 17 M9 9L21 20 M9 15L21 4"),
+    Copy("M8 8H20V21H8Z M4 16V3H15"),
+    Paste("M8 5H5V21H19V5H16 M8 3H16V7H8Z M9 12H15 M9 16H14"),
+    Paper("M4 3H16L20 7V21H4Z M8 10H16 M8 14H16 M8 18H13"),
+    FitWidth("M3 5V19 M21 5V19 M6 12H18 M9 9L6 12L9 15 M15 9L18 12L15 15"),
+    FitPage("M4 8V4H8 M16 4H20V8 M20 16V20H16 M8 20H4V16 M9 8H15V16H9Z"),
+    Palette("M12 3C6 3 2 7 2 12S6 21 11 21C16 21 10 15 16 15H18C24 15 22 3 12 3Z M7 12h.5 M10 8h.5 M15 8h.5 M17 11h.5"),
     Select("M4 3 L20 13 L13 14 L9 21 Z"),
     Pen("M3 21 L6 9 L15 5 L19 9 L15 18 Z M3 21 L10 14 M13 3 L21 11 M12 10 A2 2 0 1 1 11.99 10 Z"),
     Marker("M5 15 L9 11 L8 10 L16 2 L22 8 L14 16 L13 15 L9 19 Z M9 11 L13 15 M6 16 L3 19 L7 19 L8 18 M3 22 H15"),
@@ -68,10 +78,11 @@ internal fun Symbol(glyph: Glyph, color: Color = LocalContentColor.current, size
 }
 
 @Composable
-internal fun MenuButton(title: String, content: @Composable (() -> Unit) -> Unit) {
+internal fun MenuButton(title: String, iconOnly: Boolean = false, content: @Composable (() -> Unit) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }) {
+        if (iconOnly) Action(title, onClick = { open = true }) { Symbol(Glyph.Down, Muted, 17) }
+        else TextButton(onClick = { open = true }) {
             Text(title, color = Ink)
             Spacer(Modifier.width(4.dp))
             Symbol(Glyph.Down, Muted, 16)
@@ -85,58 +96,50 @@ internal fun MenuButton(title: String, content: @Composable (() -> Unit) -> Unit
 @Composable
 internal fun DocumentBar(model: CanvasModel) {
     val pages = model.pages
-    val width = LocalConfiguration.current.screenWidthDp
     var clear by remember(pages) { mutableStateOf(false) }
     Surface(color = Color.White, contentColor = Ink) {
         Column {
-            Row(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Symbol(Glyph.Pen, Accent, 22)
-                if (width >= 780 || !pages.paged && width >= 480) {
-                    Text("StoneNote", Modifier.padding(start = 7.dp, end = 18.dp),
-                        fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                } else Spacer(Modifier.width(8.dp))
-                VerticalDivider(Modifier.height(20.dp), color = Edge)
-                Spacer(Modifier.width(6.dp))
-                FileMenu(model)
-                MenuButton("画布") { dismiss ->
-                    for ((paged, name) in listOf(false to "无限画布", true to "分页文档")) {
-                        DropdownMenuItem(text = { Text(name) }, enabled = model.status == null,
-                            onClick = {
-                                dismiss()
-                                if (pages.paged != paged) model.renderer.page(PageAction.SwitchCanvas, pages)
-                            },
-                            trailingIcon = { if (pages.paged == paged) Symbol(Glyph.Tick, Accent, 18) })
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val wide = maxWidth >= 690.dp
+                val showTitle = !pages.paged && maxWidth >= 390.dp || maxWidth >= 930.dp
+                Column {
+                    Row(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (wide) Symbol(Glyph.Pen, Accent, 21)
+                            FileMenu(model, compact = !wide)
+                            MenuButton("画布") { dismiss ->
+                                for ((paged, name) in listOf(false to "无限画布", true to "分页文档")) {
+                                    DropdownMenuItem(text = { Text(name) }, enabled = model.status == null,
+                                        onClick = {
+                                            dismiss()
+                                            if (pages.paged != paged) model.renderer.page(PageAction.SwitchCanvas, pages)
+                                        },
+                                        trailingIcon = { if (pages.paged == paged) Symbol(Glyph.Tick, Accent, 18) })
+                                }
+                                if (!pages.paged) DropdownMenuItem(text = { Text("纸张样式") },
+                                    enabled = model.status == null && !model.files.busy, onClick = { dismiss(); model.paper.open() })
+                                HorizontalDivider(color = Edge)
+                                DropdownMenuItem(text = { Text(if (pages.paged) "清空本页" else "清空画布", color = Color(0xFFAF362E)) },
+                                    enabled = model.status == null, onClick = { dismiss(); clear = true })
+                            }
+                            if (showTitle) DocumentName(model, Modifier.widthIn(max = if (wide) 180.dp else 106.dp))
+                        }
+                        if (pages.paged) PageControls(model, if (wide) Modifier.weight(1.55f)
+                            else Modifier.width(minOf(120.dp, this@BoxWithConstraints.maxWidth * .32f)))
+                        if (wide) Text("手指书写", fontSize = 14.sp)
+                        Switch(model.fingerWriting, { model.toggleFingerWriting() },
+                            Modifier.scale(.82f).semantics { contentDescription = "手指书写开关" },
+                            enabled = model.status == null,
+                            colors = SwitchDefaults.colors(checkedTrackColor = Accent))
+                        LayoutMenu(model.bars)
                     }
-                    if (!pages.paged) DropdownMenuItem(text = { Text("纸张样式") },
-                        enabled = model.status == null && !model.files.busy, onClick = { dismiss(); model.paper.open() })
-                    HorizontalDivider(color = Edge)
-                    DropdownMenuItem(text = { Text(if (pages.paged) "清空本页" else "清空画布", color = Color(0xFFAF362E)) },
-                        enabled = model.status == null, onClick = { dismiss(); clear = true })
                 }
-                if (pages.paged && width >= 630) {
-                    PageControls(model, Modifier.weight(1f))
-                } else Spacer(Modifier.weight(1f))
-                if (width >= (if (pages.paged) 1060 else 650)) {
-                    DocumentName(model, Modifier.widthIn(max = 170.dp))
-                    VerticalDivider(Modifier.padding(horizontal = 18.dp).height(20.dp), color = Edge)
-                }
-                if (width >= 630 || !pages.paged && width >= 384) Text("手指书写", fontSize = 14.sp)
-                Switch(model.fingerWriting, { model.toggleFingerWriting() },
-                    Modifier.padding(start = 6.dp).scale(.82f).semantics { contentDescription = "手指书写开关" },
-                    enabled = model.status == null,
-                    colors = SwitchDefaults.colors(checkedTrackColor = Accent))
             }
-            // Keep SurfaceView dimensions stable across document switches.
-            if (width < 630) {
-                if (pages.paged) PageControls(model, Modifier.fillMaxWidth().height(48.dp))
-                else Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    DocumentName(model, Modifier.weight(1f))
-                    TextButton({ model.paper.open() }, enabled = model.status == null && !model.files.busy) {
-                        Text("画布背景", color = Accent)
-                    }
-                }
+            if (model.bars.layout.showFixed) {
+                HorizontalDivider(color = Edge)
+                FixedTools(model)
             }
             HorizontalDivider(color = Edge)
         }
@@ -160,194 +163,69 @@ internal fun DocumentBar(model: CanvasModel) {
 private val swatches = listOf(0x171C24, 0x586A7B, 0xC43A3A, 0xE77C19, 0xFFE34D,
     0x129060, 0x009CA9, 0x285DD5, 0x8748CC, 0xF05C9B)
 
-private enum class Panel { Color, Width, Eraser, Selection }
-
-@Composable
-internal fun FloatingTools(model: CanvasModel) {
-    var fx by rememberSaveable { mutableFloatStateOf(.5f) }
-    var fy by rememberSaveable { mutableFloatStateOf(0f) }
-    if (model.status != null) return
-    var bar by remember { mutableStateOf(IntSize.Zero) }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(10.dp)) {
-        val available = maxWidth
-        val dx = (constraints.maxWidth - bar.width).coerceAtLeast(0)
-        val dy = (constraints.maxHeight - bar.height).coerceAtLeast(0)
-        val mainX = (dx * fx).roundToInt()
-        val mainY = (dy * fy).roundToInt()
-        model.history.box?.let { box ->
-            SelectionBar(model, box, constraints.maxWidth, constraints.maxHeight,
-                mainX, mainY, bar)
-        }
-        Surface(
-            modifier = Modifier.offset { IntOffset(mainX, mainY) }
-                .onSizeChanged { bar = it },
-            shape = RoundedCornerShape(20.dp), color = Color.White,
-            contentColor = Ink, shadowElevation = 7.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Edge),
-        ) {
-            Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.foundation.Canvas(Modifier.size(40.dp, 48.dp)
-                    .semantics { contentDescription = "拖动工具栏" }
-                    .pointerInput(dx, dy) {
-                        detectDragGestures { change, delta ->
-                            change.consume()
-                            if (dx > 0) fx = (fx + delta.x / dx).coerceIn(0f, 1f)
-                            if (dy > 0) fy = (fy + delta.y / dy).coerceIn(0f, 1f)
-                        }
-                    }) {
-                    for (i in listOf(-1, 1)) for (j in -1..1) {
-                        drawCircle(Muted, 1.65.dp.toPx(), center.copy(
-                            x = center.x + i * 3.5.dp.toPx(), y = center.y + j * 7.dp.toPx()))
-                    }
-                }
-                if (available < 530.dp) {
-                    // Keep the grip movable and undo reachable on portrait phones.
-                    FlowRow(Modifier.widthIn(max = minOf(296.dp, available - 64.dp)),
-                        itemVerticalAlignment = Alignment.CenterVertically) {
-                        ToolButtons(model, compact = true)
-                    }
-                } else Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    ToolButtons(model)
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun Separator() = VerticalDivider(Modifier.padding(horizontal = 4.dp).height(24.dp), color = Edge)
 
 @Composable
-private fun Action(label: String, active: Boolean = false, enabled: Boolean = true,
-                   onClick: () -> Unit, content: @Composable () -> Unit) {
-    IconButton(onClick, enabled = enabled,
-        modifier = Modifier.size(48.dp).semantics { contentDescription = label },
-        colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (active) Highlight else Color.Transparent,
-            contentColor = if (active) Accent else Ink,
-            disabledContentColor = Color(0xFFB9C4CB)),
-        content = content)
+internal fun Action(label: String, active: Boolean = false, enabled: Boolean = true,
+                    longLabel: String? = null, longClick: (() -> Unit)? = null,
+                    onClick: () -> Unit, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.size(48.dp).semantics { contentDescription = label; selected = active }
+        .combinedClickable(enabled = enabled, role = Role.Button, onClick = onClick,
+            onLongClickLabel = longLabel, onLongClick = longClick),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(40.dp).background(if (active) Highlight else Color.Transparent, shape),
+            contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides when {
+                !enabled -> Color(0xFFB9C4CB)
+                active -> Accent
+                else -> Ink
+            }, content = content)
+        }
+    }
 }
 
 @Composable
-private fun ToolButtons(model: CanvasModel, compact: Boolean = false) {
-    val preset = model.current
-    val tool = preset.tool
-    val selecting = model.history.selecting
-    var panel by remember { mutableStateOf<Panel?>(null) }
-    Separator()
-    Action("选择对象", selecting, onClick = {
-        if (selecting) model.choose(tool) else model.renderer.perform(Edit.Select)
-    }) { Symbol(Glyph.Select) }
-    Box {
-        Action("选择方式", onClick = { panel = Panel.Selection }) { Symbol(Glyph.Down, Muted, 16) }
-        DropdownMenu(panel == Panel.Selection, { panel = null }, containerColor = Color.White) {
-            val state = model.history
-            @Composable fun option(label: String, edit: Edit, checked: Boolean, enabled: Boolean = true) {
-                DropdownMenuItem(text = { Text(label) }, enabled = enabled,
-                    trailingIcon = { if (checked) Symbol(Glyph.Tick, Accent, 18) },
-                    onClick = { model.renderer.perform(edit); panel = null })
-            }
-            option("点选", Edit.Pick, state.shape == 0)
-            option("矩形套索", Edit.Rectangle, state.shape == 1)
-            option("自由套索", Edit.Lasso, state.shape == 2)
-            HorizontalDivider(color = Edge)
-            option("替换选择", Edit.Replace, state.operation == 0)
-            option("添加选择", Edit.Add, state.operation == 1)
-            option("减少选择", Edit.Subtract, state.operation == 2)
-            HorizontalDivider(color = Edge)
-            option("笔迹", Edit.FilterInk, state.types and 1 != 0, state.types != 1)
-            option("图片", Edit.FilterImage, state.types and 2 != 0, state.types != 2)
-            option("PDF 对象", Edit.FilterPdf, state.types and 4 != 0, state.types != 4)
-        }
+internal fun SelectionOptions(model: CanvasModel, close: () -> Unit) {
+    val state = model.history
+    @Composable fun option(label: String, edit: Edit, checked: Boolean, enabled: Boolean = true) {
+        DropdownMenuItem(text = { Text(label) }, enabled = enabled,
+            trailingIcon = { if (checked) Symbol(Glyph.Tick, Accent, 18) },
+            onClick = { model.renderer.perform(edit); close() })
     }
-    Action("压感笔", !selecting && tool == InkTool.Pen, onClick = {
-        if (!selecting && tool == InkTool.Pen) panel = Panel.Width else model.choose(InkTool.Pen)
-    }) { Symbol(Glyph.Pen) }
-    Action("荧光笔", !selecting && tool == InkTool.Highlighter, onClick = {
-        if (!selecting && tool == InkTool.Highlighter) panel = Panel.Width else model.choose(InkTool.Highlighter)
-    }) { Symbol(Glyph.Marker) }
-    Box {
-        Action("橡皮", !selecting && tool.eraser, onClick = {
-            if (!selecting && tool.eraser) panel = Panel.Eraser else model.choose(model.eraser)
-        }) {
-            Symbol(Glyph.Erase)
-            if (tool == InkTool.AreaEraser) Box(Modifier.offset(12.dp, 10.dp).size(6.dp).background(Accent, CircleShape))
-        }
-        DropdownMenu(panel == Panel.Eraser, { panel = null }, containerColor = Color.White) {
-            for ((mode, name) in listOf(InkTool.StrokeEraser to "整笔擦除", InkTool.AreaEraser to "区域擦除")) {
-                DropdownMenuItem(text = { Text(name, color = Ink) },
-                    trailingIcon = { if (tool == mode) Symbol(Glyph.Tick, Accent, 18) },
-                    onClick = { model.choose(mode); panel = null })
-            }
-        }
+    option("点选", Edit.Pick, state.shape == 0)
+    option("矩形套索", Edit.Rectangle, state.shape == 1)
+    option("自由套索", Edit.Lasso, state.shape == 2)
+    HorizontalDivider(color = Edge)
+    option("替换选择", Edit.Replace, state.operation == 0)
+    option("添加选择", Edit.Add, state.operation == 1)
+    option("减少选择", Edit.Subtract, state.operation == 2)
+    HorizontalDivider(color = Edge)
+    option("笔迹", Edit.FilterInk, state.types and 1 != 0, state.types != 1)
+    option("图片", Edit.FilterImage, state.types and 2 != 0, state.types != 2)
+    option("PDF 对象", Edit.FilterPdf, state.types and 4 != 0, state.types != 4)
+    HorizontalDivider()
+    DropdownMenuItem(text = { Text("粘贴") }, enabled = !model.files.busy,
+        onClick = { close(); model.files.clip(ClipAction.Paste) })
+    if (remember { model.files.clipboard.editable() }) {
+        DropdownMenuItem(text = { Text("粘贴为图片") }, enabled = !model.files.busy,
+            onClick = { close(); model.files.clip(ClipAction.Image) })
     }
-    Separator()
-    if (selecting) {
-        val state = model.history
-        val count = state.selectionCount
-        val shape = listOf("点选", "矩形套索", "自由套索")[state.shape]
-        val prefix = listOf("", "添加 · ", "减少 · ")[state.operation]
-        val filter = listOf("", "仅笔迹", "仅图片", "笔迹和图片", "仅 PDF", "笔迹和 PDF", "图片和 PDF", "")[state.types]
-        if (!compact) TextButton(onClick = { panel = Panel.Selection }) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(prefix + shape, color = Accent)
-                if (filter.isNotEmpty()) Text(filter, color = Muted, fontSize = 11.sp)
-            }
-        }
-        if (!compact && count > 0) Text("已选 $count" + if (count == 32767) "+" else "", fontSize = 13.sp, color = Muted)
-        MenuButton(if (state.selected) "对象" else "选区") { close ->
-            DropdownMenuItem(text = { Text("粘贴") }, onClick = { close(); model.files.clip(ClipAction.Paste) })
-            if (remember { model.files.clipboard.editable() }) {
-                DropdownMenuItem(text = { Text("粘贴为图片") }, onClick = { close(); model.files.clip(ClipAction.Image) })
-            }
-            if (state.selected) for ((action, label) in listOf(Edit.Raise to "上移一层", Edit.Lower to "下移一层",
-                Edit.Rotate to "旋转 90°")) {
-                DropdownMenuItem(text = { Text(label) },
-                    onClick = { close(); model.renderer.perform(action) })
-            }
-            DropdownMenuItem(text = { Text(if (state.selected) "删除对象" else "删除所选") },
-                enabled = count > 0, onClick = { close(); model.renderer.perform(Edit.DeleteObject) })
-            DropdownMenuItem(text = { Text("取消选择") }, enabled = count > 0,
-                onClick = { close(); model.renderer.perform(Edit.Deselect) })
-        }
-    } else PenSettings(model, panel) { panel = it }
-    Separator()
-    Action("撤销", enabled = model.history.canUndo,
-        onClick = { model.renderer.perform(Edit.Undo) }) { Symbol(Glyph.Undo) }
-    Action("重做", enabled = model.history.canRedo,
-        onClick = { model.renderer.perform(Edit.Redo) }) { Symbol(Glyph.Redo) }
 }
 
 @Composable
-private fun PenSettings(model: CanvasModel, panel: Panel?, onPanel: (Panel?) -> Unit) {
+internal fun WidthSetting(model: CanvasModel) {
     val preset = model.current
     val tool = preset.tool
-    Box {
-        Action("颜色和不透明度", enabled = !tool.eraser, onClick = { onPanel(Panel.Color) }) {
-            Box(Modifier.size(23.dp).background(if (tool.eraser) Edge else Color(preset.argb or 0xFF000000.toInt()),
-                CircleShape).border(1.dp, Color.Black.copy(alpha = .1f), CircleShape))
-        }
-        DropdownMenu(panel == Panel.Color, { onPanel(null) }, containerColor = Color.White) {
-            Palette(model)
-        }
+    val title = when (tool) {
+        InkTool.Pen -> "最大笔宽"
+        InkTool.Highlighter -> "荧光笔宽度"
+        else -> "橡皮直径"
     }
-    Box {
-        Action("粗细", onClick = { onPanel(Panel.Width) }) {
-            val width = (preset.width.toFloat() / if (tool.eraser) 6f else 2f).coerceIn(2f, 14f)
-            Box(Modifier.size(25.dp, width.dp).background(Ink, CircleShape))
-        }
-        DropdownMenu(panel == Panel.Width, { onPanel(null) }, containerColor = Color.White) {
-            val title = when (tool) {
-                InkTool.Pen -> "最大笔宽"
-                InkTool.Highlighter -> "荧光笔宽度"
-                else -> "橡皮直径"
-            }
-            val range = if (tool.eraser) 4f..120f else 1f..32f
-            Setting(title, preset.width.toFloat(), range, "dp") {
-                model.applyPreset(preset.copy(width = it.roundToInt().toDouble()))
-            }
-        }
+    val range = if (tool.eraser) 4f..128f else 1f..32f
+    Setting(title, preset.width.toFloat(), range, "dp") {
+        model.applyPreset(preset.copy(width = it.roundToInt().toDouble()))
     }
 }
 
@@ -366,15 +244,15 @@ private fun Setting(label: String, value: Float, range: ClosedFloatingPointRange
 }
 
 @Composable
-private fun Palette(model: CanvasModel) {
-    val preset = model.current
+internal fun Palette(model: CanvasModel) {
+    val preset = model.writingPreset
     val colors = swatches
     for (line in colors.chunked(5)) {
         Row(Modifier.padding(horizontal = 10.dp)) {
             for (rgb in line) {
                 val color = Color(rgb or 0xFF000000.toInt())
                 Action("色号 ${rgb.toString(16).padStart(6, '0')}", onClick = {
-                    model.applyPreset(preset.copy(argb = (preset.argb and 0xFF000000.toInt()) or rgb))
+                    model.useColor(rgb)
                 }) {
                     Box(Modifier.size(30.dp).background(color, CircleShape), contentAlignment = Alignment.Center) {
                         if (preset.argb and 0xFFFFFF == rgb)
@@ -384,6 +262,15 @@ private fun Palette(model: CanvasModel) {
             }
         }
     }
+    var custom by remember { mutableStateOf(false) }
+    TextButton(onClick = { custom = true }, Modifier.padding(start = 8.dp)) {
+        Text("自定义颜色…", color = Accent)
+    }
+    if (custom) CustomColor(preset.argb, { custom = false }) {
+        model.useColor(it)
+        custom = false
+    }
+    if (model.history.selectionCount > 0) return
     Setting("不透明度", ((preset.argb ushr 24) * 100f / 255f).roundToInt().toFloat(), 1f..100f, "%") {
         val alpha = (it * 255f / 100f).roundToInt()
         model.applyPreset(preset.copy(argb = (alpha shl 24) or (preset.argb and 0xFFFFFF)))
@@ -391,7 +278,25 @@ private fun Palette(model: CanvasModel) {
 }
 
 @Composable
-private fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime.SelectionBox,
+private fun CustomColor(argb: Int, dismiss: () -> Unit, apply: (Int) -> Unit) {
+    var draft by remember { mutableStateOf((argb and 0xffffff).toString(16).padStart(6, '0').uppercase()) }
+    val rgb = draft.takeIf { it.length == 6 }?.toIntOrNull(16)
+    AlertDialog(onDismissRequest = dismiss, title = { Text("自定义颜色") }, text = {
+        OutlinedTextField(draft, { input ->
+            val hex = input.trim().removePrefix("#")
+            if (hex.length <= 6 && hex.all { it in "0123456789abcdefABCDEF" }) draft = hex.uppercase()
+        }, label = { Text("十六进制色值") }, singleLine = true, prefix = { Text("#") },
+            trailingIcon = {
+                if (rgb != null) Box(Modifier.size(26.dp).background(Color(rgb or 0xff000000.toInt()), CircleShape)
+                    .border(1.dp, Edge, CircleShape))
+            })
+    }, confirmButton = {
+        TextButton({ rgb?.let(apply) }, enabled = rgb != null) { Text("使用颜色") }
+    }, dismissButton = { TextButton(dismiss) { Text("取消") } })
+}
+
+@Composable
+internal fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime.SelectionBox,
                          width: Int, height: Int, mainX: Int, mainY: Int, main: IntSize) {
     if (box.dragging && !box.rotating) return
     val density = androidx.compose.ui.platform.LocalDensity.current.density
@@ -413,6 +318,12 @@ private fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime.
             Text("${box.angle.roundToInt()}°", Modifier.padding(12.dp))
         } else Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
+            if (model.history.selected) MenuButton("对象") { close ->
+                for ((edit, label) in listOf(Edit.Raise to "上移一层", Edit.Lower to "下移一层",
+                    Edit.DeleteObject to "删除对象")) {
+                    DropdownMenuItem(text = { Text(label) }, onClick = { model.renderer.perform(edit); close() })
+                }
+            }
             if (box.ink) {
                 SelectionSetting(model, false)
                 SelectionSetting(model, true)
@@ -434,6 +345,7 @@ private fun SelectionBar(model: CanvasModel, box: com.pacelai.stonenote.runtime.
                 DropdownMenuItem(text = { Text("取消选择") },
                     onClick = { model.renderer.perform(Edit.Deselect); close() })
             }
+            Action("取消选择", onClick = { model.renderer.perform(Edit.Deselect) }) { Text("×", fontSize = 22.sp) }
             TextButton(onClick = { model.renderer.perform(Edit.DeleteObject) }) {
                 Text("删除", color = Color(0xFFAB3936))
             }

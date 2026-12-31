@@ -18,6 +18,22 @@ import org.junit.runner.RunWith
 class ToolbarTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    private fun compactPages() = compose.onAllNodesWithContentDescription("页面设置").fetchSemanticsNodes().isNotEmpty()
+
+    private fun pageSettings() {
+        val node = if (compactPages()) compose.onNodeWithContentDescription("页面设置")
+            else compose.onNodeWithText("页面设置")
+        node.performScrollTo().performClick()
+    }
+
+    private fun pageCommand(label: String) {
+        if (compactPages()) {
+            pageSettings()
+            compose.onNodeWithText(label).performClick()
+        } else if (label == "新增页") compose.onNodeWithText(label).performClick()
+        else compose.onNodeWithContentDescription(label).performClick()
+    }
+
     @Test fun paperPreviewFavoritesAndBatchUndo() {
         val model = compose.activity.editor
         compose.waitUntil(20_000) { model.status == null && compose.activity.hasWindowFocus() }
@@ -47,7 +63,7 @@ class ToolbarTest {
         click("画布")
         click("分页文档")
         compose.waitUntil(5_000) { model.pages.paged }
-        click("页面设置")
+        pageSettings()
         click("纸张样式")
         ready()
         scroll("康奈尔")
@@ -160,6 +176,15 @@ class ToolbarTest {
         drag(20, 35, 75, 75)
         compose.waitUntil(4_000) { model.history.box?.canGroup == true }
         val original = model.history.box!!
+        compose.onNodeWithContentDescription("快捷色 2 #d53442").performClick()
+        compose.waitUntil(4_000) { model.history.box?.canGroup == true }
+        assertEquals(2, model.history.selectionCount)
+        compose.onNodeWithContentDescription("撤销").performClick()
+        compose.waitUntil(4_000) { model.history.canRedo }
+        assertEquals(preset, model.current)
+        // History replay clears the selection. Both strokes must still be selectable.
+        drag(20, 35, 75, 75)
+        compose.waitUntil(4_000) { model.history.box?.canGroup == true }
         click("组合")
         compose.waitUntil(4_000) { model.history.box?.canUngroup == true }
         drag(50, 55, 60, 55, finger = true)
@@ -207,7 +232,7 @@ class ToolbarTest {
         compose.onNodeWithContentDescription("选择方式").performClick()
         compose.onNodeWithText("笔迹").assertIsNotEnabled()
         androidx.test.espresso.Espresso.pressBack()
-        compose.onNodeWithContentDescription("压感笔").performClick()
+        compose.onNode(hasContentDescription("压感笔") and hasAnyAncestor(hasTestTag("fixed"))).performClick()
         compose.waitUntil(4_000) { !model.history.selecting }
         assertFalse(model.history.canUndo)
     }
@@ -235,7 +260,7 @@ class ToolbarTest {
         click("对象")
         click("删除对象")
         compose.waitUntil(4_000) { !model.history.selected }
-        compose.onNodeWithContentDescription("压感笔").performClick()
+        compose.onNode(hasContentDescription("压感笔") and hasAnyAncestor(hasTestTag("fixed"))).performClick()
         compose.waitUntil(4_000) { !model.history.selecting }
     }
 
@@ -249,7 +274,7 @@ class ToolbarTest {
         click("画布")
         click("分页文档")
         compose.waitUntil(4_000) { compose.activity.editor.pages.paged }
-        click("新增页")
+        pageCommand("新增页")
         waitPage(2)
         compose.onNodeWithContentDescription("跳转到页").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("3")
@@ -257,7 +282,7 @@ class ToolbarTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("1")
         click("跳转")
         waitPage(1)
-        click("页面设置")
+        pageSettings()
         click("纸张尺寸与插页")
         val fields = compose.onAllNodes(hasSetTextAction())
         fields[0].performTextReplacement("0")
@@ -268,7 +293,7 @@ class ToolbarTest {
         fields[1].performTextReplacement("279.4")
         click("应用到本页")
         compose.waitUntil(4_000) { kotlin.math.abs(compose.activity.editor.pages.widthMm - 215.9) < 1e-6 }
-        click("页面设置")
+        pageSettings()
         compose.onNodeWithText("移动到…").performScrollTo().performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("2")
         click("移动")
@@ -289,7 +314,7 @@ class ToolbarTest {
         click("画布")
         click("分页文档")
         pages(1, 1)
-        click("页面设置")
+        pageSettings()
         compose.onNodeWithText("删除本页").assertIsNotEnabled()
         click("纸张尺寸与插页")
         click("A5")
@@ -299,18 +324,18 @@ class ToolbarTest {
         val paper = compose.runOnIdle { compose.activity.editor.pages }
         assertEquals(210.0, paper.widthMm, 1e-6)
         assertEquals(148.0, paper.heightMm, 1e-6)
-        click("新增页")
+        pageCommand("新增页")
         pages(3, 3)
-        compose.onNodeWithContentDescription("上一页").performClick()
+        pageCommand("上一页")
         pages(2, 3)
-        click("页面设置")
+        pageSettings()
         click("前移一页")
         pages(1, 3)
-        click("页面设置")
+        pageSettings()
         compose.onNodeWithText("删除本页").performScrollTo().performClick()
         click("取消")
         pages(1, 3)
-        click("页面设置")
+        pageSettings()
         compose.onNodeWithText("删除本页").performScrollTo().performClick()
         click("删除")
         pages(1, 2)
@@ -324,15 +349,152 @@ class ToolbarTest {
         compose.onNodeWithText("新增页").assertDoesNotExist()
     }
 
+    @Test fun penCrossingFreeBarStaysOnCanvasAndCustomSwatchPersists() {
+        val a = compose.activity
+        val m = a.editor
+        compose.waitUntil(15_000) { m.status == null && a.hasWindowFocus() }
+        val preset = m.current
+        val original = m.bars.colors(InkTool.Pen)[0]
+        val pen = compose.onNode(hasContentDescription("压感笔") and hasAnyAncestor(hasTestTag("fixed")))
+        val eraser = compose.onNode(hasContentDescription("橡皮") and hasAnyAncestor(hasTestTag("free")))
+        val target = eraser.fetchSemanticsNode().boundsInWindow.center
+        compose.runOnIdle {
+            val surface = a.window.decorView.allViews.filterIsInstance<SurfaceView>().single()
+            val origin = IntArray(2)
+            surface.getLocationInWindow(origin)
+            val x = ((target.x - origin[0]) * 100 / surface.width).toInt()
+            val y = ((target.y - origin[1]) * 100 / surface.height).toInt()
+            with(CanvasTest.Pen(a, surface)) {
+                send(MotionEvent.ACTION_DOWN, x, 50)
+                send(MotionEvent.ACTION_MOVE, x, y)
+                send(MotionEvent.ACTION_UP, x, y, 0f)
+            }
+        }
+        compose.waitUntil(4_000) { m.history.canUndo }
+        assertEquals(preset, m.current)
+        compose.onNodeWithContentDescription("撤销").performClick()
+        compose.waitUntil(4_000) { !m.history.canUndo && m.history.canRedo }
+        try {
+            pen.performClick()
+            compose.onNodeWithText("自定义颜色…").performScrollTo().performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("#123456")
+            compose.onNodeWithText("使用颜色").performClick()
+            assertEquals(0x123456, m.current.argb and 0xffffff)
+            androidx.test.espresso.Espresso.pressBack()
+            compose.onNodeWithContentDescription("快捷色 1 #171c24").performTouchInput { longClick() }
+            compose.onNodeWithText("替换为当前墨色").performClick()
+            compose.onNodeWithContentDescription("快捷色 1 #123456").assertIsSelected()
+            assertEquals(0x123456, ToolbarState(a).colors(InkTool.Pen)[0])
+            assertFalse(m.history.canUndo)
+            assertTrue(m.history.canRedo)
+        } finally {
+            compose.runOnIdle { m.bars.pinColor(InkTool.Pen, 0, original) }
+        }
+    }
+
+    @Test fun bothBarsShareADraftAndLayoutIsNotDocumentHistory() {
+        val m = compose.activity.editor
+        compose.waitUntil(15_000) { m.status == null && compose.activity.hasWindowFocus() }
+        val initial = m.bars.layout
+        fun layout(action: String) {
+            compose.onNodeWithContentDescription("工具栏布局").performClick()
+            compose.onNodeWithText(action).performScrollTo().performClick()
+        }
+        fun click(label: String) = compose.onNodeWithText(label).performClick()
+        fun icon(label: String) = compose.onNodeWithContentDescription(label).performClick()
+        try {
+            layout("自定义工具栏")
+            icon("下移撤销")
+            click("自由工具栏")
+            icon("下移压感笔")
+            click("3")
+            click("取消")
+            assertEquals(initial, m.bars.layout)
+            layout("自定义工具栏")
+            icon("下移撤销")
+            click("自由工具栏")
+            icon("下移压感笔")
+            click("3")
+            click("应用")
+            assertEquals(BarItem.Redo, m.bars.layout.fixed.first())
+            assertEquals(BarItem.Eraser, m.bars.layout.free.first())
+            assertEquals(3, m.bars.layout.colorCount)
+            layout("折叠自由栏")
+            layout("锁定位置")
+            val handle = compose.onNodeWithContentDescription("拖动工具栏")
+            val start = handle.fetchSemanticsNode().positionInRoot
+            handle.performTouchInput { swipe(center, center + Offset(90f, -100f)) }
+            assertEquals(start, handle.fetchSemanticsNode().positionInRoot)
+            layout("显示自由工具栏")
+            layout("显示顶部工具栏")
+            compose.onNodeWithTag("fixed").assertDoesNotExist()
+            compose.onNodeWithTag("free").assertDoesNotExist()
+            assertEquals(m.bars.layout, ToolbarState(compose.activity).layout)
+            layout("显示顶部工具栏")
+            layout("显示自由工具栏")
+            compose.waitUntil(5_000) { m.status == null }
+            compose.onNodeWithTag("fixed").assertIsDisplayed()
+            compose.onNodeWithTag("free").assertIsDisplayed()
+            assertFalse(m.history.canUndo)
+            assertFalse(m.history.modified(false))
+        } finally {
+            compose.runOnIdle { m.bars.update(initial) }
+        }
+    }
+
+    @Test fun dockingKeepsTheSurfaceAndControlsSeparate() {
+        val m = compose.activity.editor
+        compose.waitUntil(15_000) { m.status == null && compose.activity.hasWindowFocus() }
+        val initial = m.bars.layout
+        val handle = compose.onNodeWithContentDescription("拖动工具栏")
+        val surface = compose.runOnIdle {
+            compose.activity.window.decorView.allViews.filterIsInstance<SurfaceView>().single()
+        }
+        fun bounds() = compose.runOnIdle {
+            val origin = IntArray(2)
+            surface.getLocationInWindow(origin)
+            android.graphics.Rect(origin[0], origin[1], origin[0] + surface.width, origin[1] + surface.height)
+        }
+        val original = bounds()
+        try {
+            handle.performTouchInput {
+                down(center)
+                moveBy(Offset(10f, -170f))
+                cancel()
+            }
+            assertEquals(initial, m.bars.layout)
+            for (edge in listOf(Dock.Left, Dock.Right, Dock.Top, Dock.Bottom, Dock.Free)) {
+                compose.onNodeWithContentDescription("工具栏布局").performClick()
+                compose.onNodeWithText(edge.label).performScrollTo().performClick()
+                compose.waitForIdle()
+                compose.waitUntil(6_000) { m.status == null && compose.activity.hasWindowFocus() }
+                handle.assertIsDisplayed()
+                val actual = bounds()
+                when (edge) {
+                    Dock.Left -> assertTrue(actual.left > original.left && actual.right == original.right)
+                    Dock.Right -> assertTrue(actual.right < original.right && actual.left == original.left)
+                    Dock.Top -> assertTrue(actual.top > original.top && actual.bottom == original.bottom)
+                    Dock.Bottom -> assertTrue(actual.bottom < original.bottom && actual.top == original.top)
+                    Dock.Free -> assertEquals(original, actual)
+                }
+            }
+            assertFalse(m.history.canUndo)
+        } finally {
+            compose.runOnIdle { m.bars.update(initial) }
+        }
+    }
+
     @Test fun toolsStayOffCanvasAndKeepIndependentPresets() {
         compose.waitUntil(15_000) { compose.activity.editor.status == null }
-        fun control(name: String) = compose.onNodeWithContentDescription(name)
+        fun control(name: String) = if (name in listOf("压感笔", "橡皮"))
+            compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("fixed")))
+        else compose.onNodeWithContentDescription(name)
         fun tap(name: String) = control(name).performTouchInput { click() }
         fun preset() = compose.runOnIdle { compose.activity.editor.current }
         val initial = preset()
         tap("荧光笔")
         assertEquals(InkTool.Highlighter, preset().tool)
-        tap("颜色和不透明度")
+        tap("荧光笔") // Tap the active tool for its anchored settings.
         tap("色号 285dd5")
         val blue = preset()
         assertEquals(0x285dd5, blue.argb and 0xffffff)
@@ -345,13 +507,24 @@ class ToolbarTest {
         tap("橡皮")
         compose.onNodeWithText("区域擦除").performClick()
         assertEquals(InkTool.AreaEraser, preset().tool)
+        compose.onNode(hasContentDescription("橡皮") and hasAnyAncestor(hasTestTag("free"))).assertIsSelected()
+        tap("快捷色 3 #ff87b3")
+        assertEquals(InkTool.Highlighter, preset().tool)
+        assertEquals(blue.argb ushr 24, preset().argb ushr 24)
+        assertEquals(0xff87b3, preset().argb and 0xffffff)
         tap("手指书写开关")
         compose.runOnIdle { assertTrue(compose.activity.editor.fingerWriting) }
         val handle = control("拖动工具栏")
         val start = handle.fetchSemanticsNode().positionInRoot
-        handle.performTouchInput { swipe(center, center + Offset(120f, 160f)) }
-        val end = handle.fetchSemanticsNode().positionInRoot
-        assertTrue(end.x > start.x && end.y > start.y)
+        val layout = compose.activity.editor.bars.layout
+        try {
+            val dy = if (start.y > compose.activity.window.decorView.height / 2) -200f else 200f
+            handle.performTouchInput { swipe(center, center + Offset(0f, dy)) }
+            val end = handle.fetchSemanticsNode().positionInRoot
+            assertTrue("handle $start -> $end", (end.y - start.y) * dy > 0)
+        } finally {
+            compose.runOnIdle { compose.activity.editor.bars.update(layout) }
+        }
         control("撤销").assertIsNotEnabled()
         control("重做").assertIsNotEnabled()
     }

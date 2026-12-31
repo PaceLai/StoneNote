@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.GestureDetector
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.platform.LocalDensity
@@ -16,7 +17,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +34,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.pacelai.stonenote.runtime.PenRenderer
 import com.pacelai.stonenote.runtime.History
+import com.pacelai.stonenote.runtime.Edit
 import com.pacelai.stonenote.runtime.PageInfo
 import com.pacelai.stonenote.runtime.InkPreset
 import com.pacelai.stonenote.runtime.InkTool
@@ -54,6 +55,7 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
     init {
         renderer.mediaWarning = { files.message = "部分图片或 PDF 未能完整显示。请检查文件或缩小视图。" }
     }
+    internal val bars = ToolbarState(app)
     private val presets = listOf(
         InkPreset(InkTool.Pen, 0xFF171C24.toInt(), 12.6),
         InkPreset(InkTool.Highlighter, 0x80FFE34D.toInt(), 18.0),
@@ -62,6 +64,18 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
     ).associateBy { it.tool }.toMutableMap()
     var current by mutableStateOf(presets.getValue(InkTool.Pen))
         private set
+    var writingPreset by mutableStateOf(current)
+        private set
+
+    fun useColor(rgb: Int) {
+        if (history.selectionCount > 0) {
+            if (history.box?.ink == true) renderer.perform(Edit.Recolor, rgb.toDouble())
+            return
+        }
+        val pen = writingPreset
+        applyPreset(pen.copy(argb = (pen.argb and 0xff000000.toInt()) or rgb))
+    }
+
     var eraser by mutableStateOf(InkTool.StrokeEraser)
         private set
     var fingerWriting by mutableStateOf(false)
@@ -74,7 +88,7 @@ class CanvasModel(app: Application) : AndroidViewModel(app) {
     fun applyPreset(preset: InkPreset) {
         if (!renderer.ready) return
         presets[preset.tool] = preset
-        if (preset.tool.eraser) eraser = preset.tool
+        if (preset.tool.eraser) eraser = preset.tool else writingPreset = preset
         current = preset
         renderer.select(preset)
     }
@@ -137,10 +151,8 @@ class MainActivity : ComponentActivity() {
                 val notifications = androidx.compose.runtime.remember { androidx.compose.material3.SnackbarHostState() }
                 FileMessages(editor, notifications)
                 Scaffold(snackbarHost = { androidx.compose.material3.SnackbarHost(notifications) }) { padding ->
-                    Column(Modifier.fillMaxSize().padding(padding)) {
-                        if (!editor.paper.visible) DocumentBar(editor)
-                        else PaperPreviewHeader(editor.paper)
-                        Box(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalFileActions provides rememberFileActions(editor)) {
+                        EditorLayout(editor, Modifier.fillMaxSize().padding(padding)) {
                             var menu by remember { mutableStateOf<Pair<Float, Float>?>(null) }
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
@@ -193,7 +205,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            if (editor.paper.visible) PaperPanel(editor) else FloatingTools(editor)
+                            if (editor.paper.visible) PaperPanel(editor)
                             editor.status?.let { status ->
                                 Surface(
                                     modifier = Modifier.align(Alignment.Center),

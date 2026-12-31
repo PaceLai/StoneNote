@@ -61,18 +61,19 @@ private fun Sheet(v: DoubleArray) {
 }
 
 @Composable
-internal fun PaperPreviewHeader(p: PaperEditor) {
+internal fun PaperPreviewHeader(p: PaperEditor, fixed: Boolean) {
     val narrow = LocalConfiguration.current.screenWidthDp < 630
     Surface(color = Color.White) {
         Column {
             Row(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(if (p.paged) "第 ${p.draft[13].toInt()} 页 · 预览" else "画布预览", color = Ink, modifier = Modifier.weight(1f))
-                if (!narrow) Text("预览时暂停书写，可平移和缩放", color = Muted, fontSize = 13.sp)
+                if (!fixed && !narrow) Text("预览时暂停书写，可平移和缩放", color = Muted, fontSize = 13.sp)
                 TextButton({ p.finish(3) }) { Text("取消") }
                 Button({ p.finish(2) }, enabled = p.valid && !p.busy) { Text("应用") }
             }
-            if (narrow) Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
+            if (fixed) HorizontalDivider()
+            if (fixed) Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart) {
                 Text("预览时暂停书写，可平移和缩放", color = Muted, fontSize = 13.sp)
             }

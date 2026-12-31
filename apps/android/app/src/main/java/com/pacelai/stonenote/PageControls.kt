@@ -35,9 +35,10 @@ internal fun PageControls(model: CanvasModel, modifier: Modifier) {
     }
 
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-        val expanded = maxWidth >= 460.dp
+        val expanded = maxWidth >= 480.dp
+        val compact = maxWidth < 320.dp
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ run(PageAction.Jump, page.index - 1) }, enabled = previous,
+            if (!compact) IconButton({ run(PageAction.Jump, page.index - 1) }, enabled = previous,
                 modifier = Modifier.semantics { contentDescription = "上一页" }) {
                 Symbol(Glyph.Previous, size = 19)
             }
@@ -45,11 +46,11 @@ internal fun PageControls(model: CanvasModel, modifier: Modifier) {
                 modifier = Modifier.semantics { contentDescription = "跳转到页" }) {
                 Text("${page.number} / ${page.count}", color = Accent)
             }
-            IconButton({ run(PageAction.Jump, page.index + 1) }, enabled = next,
+            if (!compact) IconButton({ run(PageAction.Jump, page.index + 1) }, enabled = next,
                 modifier = Modifier.semantics { contentDescription = "下一页" }) {
                 Symbol(Glyph.Next, size = 19)
             }
-            TextButton({ run(PageAction.Add) }, enabled = ready) {
+            if (!compact) TextButton({ run(PageAction.Add) }, enabled = ready) {
                 Symbol(Glyph.Add, Accent, 18)
                 Text("新增页", color = Accent)
             }
@@ -57,7 +58,15 @@ internal fun PageControls(model: CanvasModel, modifier: Modifier) {
                 TextButton({ run(PageAction.FitWidth) }, enabled = ready) { Text("适应页宽", color = Ink) }
                 TextButton({ run(PageAction.FitWhole) }, enabled = ready) { Text("整页", color = Ink) }
             }
-            MenuButton("页面设置") { close ->
+            MenuButton("页面设置", iconOnly = compact) { close ->
+                if (compact) {
+                    DropdownMenuItem(text = { Text("新增页") }, enabled = ready, onClick = { close(); run(PageAction.Add) })
+                    DropdownMenuItem(text = { Text("上一页") }, enabled = previous,
+                        onClick = { close(); run(PageAction.Jump, page.index - 1) })
+                    DropdownMenuItem(text = { Text("下一页") }, enabled = next,
+                        onClick = { close(); run(PageAction.Jump, page.index + 1) })
+                    HorizontalDivider()
+                }
                 Text("${mm(page.widthMm)} × ${mm(page.heightMm)} mm",
                     Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = Muted, fontSize = 13.sp)
                 if (!expanded) {

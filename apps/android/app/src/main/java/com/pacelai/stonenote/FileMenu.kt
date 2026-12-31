@@ -27,13 +27,16 @@ internal fun DocumentName(model: CanvasModel, modifier: Modifier) {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
+internal class FileActions(val enabled: Boolean, val open: () -> Unit, val save: () -> Unit,
+                          val insert: () -> Unit, val saveAs: () -> Unit)
+internal val LocalFileActions = staticCompositionLocalOf<FileActions> { error("Missing editor") }
+
 @Composable
-internal fun FileMenu(model: CanvasModel) {
+internal fun rememberFileActions(model: CanvasModel): FileActions {
     val files = model.files
     val paged = model.pages.paged
     val target = files.bound(paged)
     val enabled = model.status == null && !files.busy && files.replacing == null
-    var recovery by remember { mutableStateOf(false) }
     val media = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val targetPage = files.pickingMedia
         files.pickingMedia = null
@@ -62,50 +65,7 @@ internal fun FileMenu(model: CanvasModel) {
         }
     }
 
-    MenuButton("文件") { close ->
-        DocumentName(model, Modifier.widthIn(max = 245.dp).padding(horizontal = 14.dp, vertical = 8.dp))
-        HorizontalDivider()
-        DropdownMenuItem(text = { Text("打开…") }, enabled = enabled, onClick = {
-            close()
-            try { open.launch(arrayOf("*/*")) }
-            catch (e: Exception) { files.error = "无法启动系统文件选择器。" }
-        })
-        DropdownMenuItem(text = {
-            Column {
-                Text("插入图片或 PDF…")
-                Text("仅选择可信的 PNG、JPEG 或 PDF 文件", fontSize = 12.sp, color = Muted)
-            }
-        },
-            enabled = enabled && model.pages.layout != 0L, onClick = {
-                close()
-                files.pickingMedia = model.pages
-                try { media.launch(arrayOf("image/png", "image/jpeg", "application/pdf")) }
-                catch (e: Exception) {
-                    files.pickingMedia = null
-                    files.error = "无法启动系统文件选择器。"
-                }
-            })
-        DropdownMenuItem(text = { Text("保存") }, enabled = enabled, onClick = {
-            close()
-            if (target == null) saveAs(paged) else files.save(paged, target.uri)
-        })
-        DropdownMenuItem(text = { Text("另存为…") }, enabled = enabled,
-            onClick = { close(); saveAs(paged) })
-        HorizontalDivider()
-        DropdownMenuItem(text = { Text("恢复记录（${files.available.size}）") },
-            enabled = enabled && files.available.isNotEmpty(), onClick = { close(); recovery = true })
-        files.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-    }
-
-    if (files.busy) {
-        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-    } else if (files.available.isNotEmpty()) {
-        TextButton({ recovery = true }, enabled = enabled, contentPadding = PaddingValues(4.dp)) {
-            Text("恢复 ${files.available.size}", color = Accent, fontSize = 13.sp)
-        }
-    }
     files.importing?.let { MediaDialog(model, it) }
-    if (recovery) RecoveryDialog(files) { recovery = false }
     files.replacing?.let { kind ->
         val previous = files.bound(kind)
         val name = previous?.name ?: "未命名" + documentKind(kind)
@@ -127,6 +87,64 @@ internal fun FileMenu(model: CanvasModel) {
                 }
             },
         )
+    }
+    return FileActions(enabled, open = {
+        try { open.launch(arrayOf("*/*")) }
+        catch (e: Exception) { files.error = "无法启动系统文件选择器。" }
+    }, save = {
+        if (target == null) saveAs(paged) else files.save(paged, target.uri)
+    }, insert = {
+        files.pickingMedia = model.pages
+        try { media.launch(arrayOf("image/png", "image/jpeg", "application/pdf")) }
+        catch (e: Exception) {
+            files.pickingMedia = null
+            files.error = "无法启动系统文件选择器。"
+        }
+    }, saveAs = { saveAs(paged) })
+}
+
+@Composable
+internal fun FileMenu(model: CanvasModel, compact: Boolean) {
+    val files = model.files
+    val actions = LocalFileActions.current
+    val enabled = actions.enabled
+    var recovery by remember { mutableStateOf(false) }
+    if (recovery) RecoveryDialog(files) { recovery = false }
+    MenuButton("文件") { close ->
+        DocumentName(model, Modifier.widthIn(max = 245.dp).padding(horizontal = 14.dp, vertical = 8.dp))
+        HorizontalDivider()
+        DropdownMenuItem(text = { Text("打开…") }, enabled = enabled, onClick = {
+            close()
+            actions.open()
+        })
+        DropdownMenuItem(text = {
+            Column {
+                Text("插入图片或 PDF…")
+                Text("仅选择可信的 PNG、JPEG 或 PDF 文件", fontSize = 12.sp, color = Muted)
+            }
+        },
+            enabled = enabled && model.pages.layout != 0L, onClick = {
+                close()
+                actions.insert()
+            })
+        DropdownMenuItem(text = { Text("保存") }, enabled = enabled, onClick = {
+            close()
+            actions.save()
+        })
+        DropdownMenuItem(text = { Text("另存为…") }, enabled = enabled,
+            onClick = { close(); actions.saveAs() })
+        HorizontalDivider()
+        DropdownMenuItem(text = { Text("恢复记录（${files.available.size}）") },
+            enabled = enabled && files.available.isNotEmpty(), onClick = { close(); recovery = true })
+        files.warning?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
+    }
+
+    if (files.busy) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+    } else if (!compact && files.available.isNotEmpty()) {
+        TextButton({ recovery = true }, enabled = enabled, contentPadding = PaddingValues(4.dp)) {
+            Text("恢复 ${files.available.size}", color = Accent, fontSize = 13.sp)
+        }
     }
 }
 
