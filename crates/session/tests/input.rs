@@ -449,3 +449,86 @@ fn eraser_tip_pan_survives_tool_change_and_blocks_fingers_until_lift() {
     assert!(!s.canvas().has_contact());
     assert!(s.pointer(sample(PEN, Down, 35.)).is_some());
 }
+
+#[test]
+fn pointer_widths_follow_zoom_and_latched_style_until_lift() {
+    use stonenote_core::StrokeStyle;
+    use stonenote_ink::{Brush, Pressure};
+    use stonenote_session::PointerAppearance::Pen;
+    let mut s = editor();
+    s.set_appearance(Pressure::Linear, s.canvas().geometry(), 1.);
+    s.zoom(1, [0., 0.], 2.);
+    s.set_pen_style(StrokeStyle {
+        brush: Brush::PressurePen { min: 2., max: 10. },
+        rgb: [30, 80, 200],
+        opacity: 120,
+        ..Default::default()
+    });
+    let pen = |writing_dip| Pen {
+        min_dip: 4.,
+        max_dip: 20.,
+        writing_dip,
+        rgb: [30, 80, 200],
+        opacity: 120,
+    };
+    assert_eq!(s.pointer_appearance(), pen(None));
+    s.pointer(sample(PEN, Down, 1.));
+    assert_eq!(s.pointer_appearance(), pen(Some(4.)));
+    s.set_pen_style(StrokeStyle {
+        brush: Brush::Fixed { width: 3. },
+        rgb: [255, 0, 0],
+        ..Default::default()
+    });
+    s.pointer(PointerSample {
+        pressure: Some(0.5),
+        ..sample(PEN, Move, 2.)
+    });
+    assert_eq!(s.pointer_appearance(), pen(Some(12.)));
+    s.pointer(sample(PEN, Up, 3.));
+    assert_eq!(
+        s.pointer_appearance(),
+        Pen {
+            min_dip: 6.,
+            max_dip: 6.,
+            writing_dip: None,
+            rgb: [255, 0, 0],
+            opacity: 255
+        }
+    );
+}
+
+#[test]
+fn pointer_appearance_resolves_pan_selection_and_temporary_eraser() {
+    use stonenote_session::PointerAppearance as A;
+    let mut s = editor();
+    s.pointer(PointerSample {
+        pan: true,
+        ..sample(MOUSE, Down, 0.)
+    });
+    assert_eq!(s.pointer_appearance(), A::Pan);
+    s.cancel();
+    s.set_selecting(true);
+    assert_eq!(s.pointer_appearance(), A::Default);
+    let tool = Tool::AreaEraser { diameter_dip: 20 };
+    s.set_eraser_preset(tool);
+    let mut down = sample(PEN, Down, 1.);
+    down.buttons.primary = true;
+    s.pointer(down);
+    assert_eq!(
+        s.pointer_appearance(),
+        A::Eraser {
+            tool,
+            erasing: true
+        }
+    );
+    s.cancel();
+    assert_eq!(s.pointer_appearance(), A::Default);
+    s.set_tool(tool);
+    assert_eq!(
+        s.pointer_appearance(),
+        A::Eraser {
+            tool,
+            erasing: false
+        }
+    );
+}

@@ -1,3 +1,5 @@
+mod cursor;
+pub use cursor::Cursor;
 mod pen;
 mod region;
 pub use pen::{Mapping, Sample};
@@ -109,6 +111,7 @@ fn emit(t: u64, event: Event) {
 }
 const LAYOUT: u32 = WM_APP + 103;
 const STOP: u32 = WM_APP + 104;
+const CURSOR: u32 = WM_APP + 106;
 const PREVIEW: u32 = WM_APP + 105;
 thread_local! { static PREVIEW_ENABLED: Cell<bool> = const { Cell::new(false) }; }
 
@@ -140,12 +143,10 @@ unsafe extern "system" fn proc(
     let t = now();
     match msg {
         WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
-        WM_SETCURSOR => unsafe {
-            if let Ok(cursor) = LoadCursorW(None, if space() { IDC_HAND } else { IDC_CROSS }) {
-                SetCursor(Some(cursor));
-            }
+        WM_SETCURSOR => {
+            cursor::apply();
             return LRESULT(1);
-        },
+        }
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
             match pen::read(h, w.0 as u16 as u32) {
                 Ok(rows) if !rows.is_empty() => emit(t, Event::Pen(rows, space())),
@@ -259,6 +260,7 @@ fn run(
     parent: usize,
     area: Area,
     layouts: Receiver<Option<Placement>>,
+    cursors: Receiver<Cursor>,
 ) -> windows::core::Result<()> {
     // A child tracks the host's position and clipping, including minimization.
     // Never block the XAML thread waiting for cross-thread child creation/teardown.
@@ -298,6 +300,11 @@ fn run(
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             match msg.message {
                 STOP => break,
+                CURSOR => {
+                    if let Some(shape) = cursors.try_iter().last() {
+                        cursor::update(h, shape);
+                    }
+                }
                 PREVIEW => {
                     PREVIEW_ENABLED.set(msg.wParam.0 != 0);
                     let mut p = POINT::default();
@@ -358,12 +365,15 @@ fn run(
 pub struct Input {
     pub rx: Receiver<Packet>,
     layout: Sender<Option<Placement>>,
+    cursor: Sender<Cursor>,
+    last_cursor: Option<Cursor>,
     exclusion: [Option<Area>; 2],
     tid: u32,
 }
 impl Input {
     pub fn start(parent: usize, area: Area, wake: Wake) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
+        let (cursor, cursors) = mpsc::channel();
         let (layout, layouts) = mpsc::channel();
         let (ready, wait) = mpsc::sync_channel(1);
         thread::Builder::new()
@@ -381,7 +391,7 @@ impl Input {
                         return;
                     }
                 }
-                if let Err(e) = run(parent, area, layouts) {
+                if let Err(e) = run(parent, area, layouts, cursors) {
                     emit(now(), Event::Error(format!("输入窗口 {e}")))
                 }
                 LOCAL.take();
@@ -390,9 +400,19 @@ impl Input {
         Ok(Self {
             rx,
             layout,
+            cursor,
+            last_cursor: None,
             exclusion: [None; 2],
             tid: wait.recv().map_err(|e| e.to_string())?,
         })
+    }
+    pub fn set_cursor(&mut self, shape: Cursor) {
+        if self.last_cursor != Some(shape)
+            && self.cursor.send(shape).is_ok()
+            && unsafe { PostThreadMessageW(self.tid, CURSOR, WPARAM(0), LPARAM(0)) }.is_ok()
+        {
+            self.last_cursor = Some(shape);
+        }
     }
     pub fn preview(&self, enabled: bool) {
         unsafe {

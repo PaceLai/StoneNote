@@ -10,6 +10,8 @@ pub use elements::{
 mod layout;
 pub mod media;
 mod pages;
+mod pointer;
+pub use pointer::PointerAppearance;
 pub mod paper;
 pub mod storage;
 mod stroke;

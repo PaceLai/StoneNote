@@ -12,6 +12,7 @@ pub use input::{
     InputMode, PenBindings, PenButtons, Phase, Pointer, PointerSample, PointerTool, Tilt,
 };
 use std::num::NonZeroU64;
+pub use stonenote_core::PointerAppearance;
 use stonenote_core::paper::{PaperScope, PaperStyle};
 use stonenote_core::{Canvas, PageFit, PageSize, Point, StrokeId, StrokeStyle, Tool};
 use stonenote_ink::{Geometry, Pressure};
@@ -112,6 +113,15 @@ impl Session {
         let changed = self.current.canvas.set_paper_style(target.scope, style);
         self.redraw |= changed;
         changed
+    }
+
+    /// Resolve session overrides before exposing canvas-local pointer state.
+    pub fn pointer_appearance(&self) -> PointerAppearance {
+        match self.canvas().pointer_appearance() {
+            PointerAppearance::Pan => PointerAppearance::Pan,
+            appearance if self.show_cursor() => appearance,
+            _ => PointerAppearance::Default,
+        }
     }
 
     pub fn cursor(&self) -> Option<Point> {

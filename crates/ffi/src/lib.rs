@@ -21,7 +21,7 @@ mod probe;
 mod settings;
 use stonenote_ink::{Brush, Pipeline};
 use stonenote_platform_win::dx12::Renderer;
-use stonenote_platform_win::input::{Area, Event, Input, Mapping, Sample, Wake, hz, now};
+use stonenote_platform_win::input::{Area, Cursor, Event, Input, Mapping, Sample, Wake, hz, now};
 
 fn ms(t: u64, from: u64) -> f64 {
     (t as f64 - from as f64) * 1000. / hz() as f64
@@ -413,6 +413,8 @@ impl Session {
                 }
             }
         }
+        self.input
+            .set_cursor(Cursor::from_appearance(edit.pointer_appearance(), dpi));
         if self.media.take() {
             edit.request_redraw();
         }
